@@ -66,7 +66,7 @@ Implemented in the current deterministic planetary-system model:
 
 ## History and exploration
 
-- Add event filters for galaxy, region, type, object, and time range.
+- [x] Add event filters for galaxy, region, type, object, and time range.
 - Add a `stats` command for births, deaths, remnants, impacts, and matter
   budgets.
 - Record object ancestry and causal links between events.

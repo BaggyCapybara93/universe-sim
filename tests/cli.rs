@@ -385,6 +385,81 @@ fn lists_persisted_galaxy_encounters_and_mergers() {
 }
 
 #[test]
+fn filters_events_by_location_object_and_tick_range() {
+    let directory = TestDirectory::new();
+    let state = directory.path().join("universe.state");
+    let state_text = state.to_str().unwrap();
+    let created = run(&[
+        "new",
+        "--seed",
+        "42",
+        "--star-systems",
+        "64",
+        "--output",
+        state_text,
+    ]);
+    assert!(created.status.success(), "{}", text(&created.stderr));
+    let advanced = run(&["simulate", "--state", state_text, "--ticks", "13000000000"]);
+    assert!(advanced.status.success(), "{}", text(&advanced.stderr));
+
+    let all = run(&["events", "--state", state_text, "--limit", "1000"]);
+    assert!(all.status.success(), "{}", text(&all.stderr));
+    let all_text = text(&all.stdout);
+    let event = all_text
+        .lines()
+        .find(|line| line.starts_with("  Tick "))
+        .expect("long simulation should record stellar events");
+    let fields: Vec<_> = event.split_whitespace().collect();
+    let tick = fields[1].trim_end_matches(':');
+    let star = fields[2];
+    let (galaxy, region) = event
+        .split_once(" in ")
+        .and_then(|(_, location)| location.split_once(" region "))
+        .expect("event line includes galaxy and region");
+
+    let filtered = run(&[
+        "events",
+        "--state",
+        state_text,
+        "--galaxy",
+        galaxy,
+        "--region",
+        region,
+        "--object",
+        star,
+        "--from-tick",
+        tick,
+        "--through-tick",
+        tick,
+        "--limit",
+        "1000",
+    ]);
+    assert!(filtered.status.success(), "{}", text(&filtered.stderr));
+    let filtered_text = text(&filtered.stdout);
+    assert!(filtered_text.contains("(1 matching of "), "{filtered_text}");
+    assert_eq!(
+        filtered_text
+            .lines()
+            .filter(|line| line.starts_with("  Tick "))
+            .count(),
+        1,
+        "{filtered_text}"
+    );
+
+    let invalid_range = run(&[
+        "events",
+        "--state",
+        state_text,
+        "--from-tick",
+        "2",
+        "--through-tick",
+        "1",
+    ]);
+    assert!(!invalid_range.status.success());
+    assert!(text(&invalid_range.stderr).contains("must be less than or equal"));
+}
+
+#[test]
 fn rejects_corrupted_or_incompatible_state_through_the_cli() {
     let directory = TestDirectory::new();
     let state = directory.path().join("universe.state");

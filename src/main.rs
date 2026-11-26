@@ -220,6 +220,30 @@ struct EventsArgs {
     /// Maximum number of most-recent events to display.
     #[arg(long, default_value_t = 50)]
     limit: usize,
+
+    /// Keep events in this galaxy.
+    #[arg(long, value_name = "G-ID")]
+    galaxy: Option<GalaxyId>,
+
+    /// Keep events in this region (x,y,z).
+    #[arg(long, allow_hyphen_values = true)]
+    region: Option<RegionCoord>,
+
+    /// Keep events of this kind (for example, core-collapse-supernova).
+    #[arg(long, value_name = "KIND", value_parser = parse_event_kind)]
+    kind: Option<AstroEventKind>,
+
+    /// Keep events involving this star, companion star, or impacted planet.
+    #[arg(long, value_name = "OBJECT-ID")]
+    object: Option<ObjectId>,
+
+    /// Include events at or after this universal tick.
+    #[arg(long, value_name = "TICK")]
+    from_tick: Option<u64>,
+
+    /// Include events at or before this universal tick.
+    #[arg(long, value_name = "TICK")]
+    through_tick: Option<u64>,
 }
 
 #[derive(Debug, Args)]
@@ -686,9 +710,36 @@ fn list_galaxies(args: GalaxiesArgs, diagnostics: &Diagnostics) -> Result<(), Cl
 fn list_events(args: EventsArgs, diagnostics: &Diagnostics) -> Result<(), CliError> {
     let universe = Universe::load(&args.state)?;
     diagnostics.emit("state_loaded", &universe, Some(&args.state));
-    println!("STELLAR EVENTS ({})", universe.events().len());
-    let skip = universe.events().len().saturating_sub(args.limit);
-    for event in universe.events().iter().skip(skip) {
+    if let (Some(from), Some(through)) = (args.from_tick, args.through_tick)
+        && from > through
+    {
+        return Err(CliError::message(
+            "--from-tick must be less than or equal to --through-tick",
+        ));
+    }
+    let filtered: Vec<_> = universe
+        .events()
+        .iter()
+        .filter(|event| args.galaxy.is_none_or(|value| event.galaxy_id() == value))
+        .filter(|event| args.region.is_none_or(|value| event.region() == value))
+        .filter(|event| args.kind.is_none_or(|value| event.kind() == value))
+        .filter(|event| {
+            args.object.is_none_or(|object| match object {
+                ObjectId::Star(id) => event.star_id() == id || event.related_star_id() == Some(id),
+                ObjectId::Planet(id) => event.impacts().iter().any(|impact| impact.planet_id == id),
+                _ => false,
+            })
+        })
+        .filter(|event| args.from_tick.is_none_or(|tick| event.tick() >= tick))
+        .filter(|event| args.through_tick.is_none_or(|tick| event.tick() <= tick))
+        .collect();
+    println!(
+        "STELLAR EVENTS ({} matching of {} total)",
+        filtered.len(),
+        universe.events().len()
+    );
+    let skip = filtered.len().saturating_sub(args.limit);
+    for event in filtered.into_iter().skip(skip) {
         print_event(event, "  ", true);
     }
     Ok(())
@@ -1261,6 +1312,31 @@ fn parse_galaxies_at_once(value: &str) -> Result<NonZeroUsize, String> {
     Ok(NonZeroUsize::new(value).expect("validated as non-zero"))
 }
 
+fn parse_event_kind(value: &str) -> Result<AstroEventKind, String> {
+    match value {
+        "stellar-stage-changed" => Ok(AstroEventKind::StellarStageChanged),
+        "stellar-ignition" => Ok(AstroEventKind::StellarIgnition),
+        "planetary-nebula-formation" => Ok(AstroEventKind::PlanetaryNebulaFormation),
+        "core-collapse-supernova" => Ok(AstroEventKind::CoreCollapseSupernova),
+        "neutron-star-formation" => Ok(AstroEventKind::NeutronStarFormation),
+        "pulsational-pair-instability" => Ok(AstroEventKind::PulsationalPairInstability),
+        "pair-instability-supernova" => Ok(AstroEventKind::PairInstabilitySupernova),
+        "black-hole-formation" => Ok(AstroEventKind::BlackHoleFormation),
+        "direct-collapse" => Ok(AstroEventKind::DirectCollapse),
+        "star-formation" => Ok(AstroEventKind::StarFormation),
+        "binary-mass-transfer" => Ok(AstroEventKind::BinaryMassTransfer),
+        "stellar-merger" => Ok(AstroEventKind::StellarMerger),
+        "planetary-collision" => Ok(AstroEventKind::PlanetaryCollision),
+        "type-ia-supernova" => Ok(AstroEventKind::TypeIaSupernova),
+        "kilonova" => Ok(AstroEventKind::Kilonova),
+        "black-hole-merger" => Ok(AstroEventKind::BlackHoleMerger),
+        "compact-object-merger" => Ok(AstroEventKind::CompactObjectMerger),
+        _ => Err(format!(
+            "unknown event kind '{value}'; use --help to see the accepted event kind format"
+        )),
+    }
+}
+
 fn default_tick_duration() -> TickDuration {
     TickDuration::new(SimDuration::from_years(1).expect("one year is representable"))
         .expect("one year is nonzero")
@@ -1344,6 +1420,53 @@ impl Diagnostics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_event_filters() {
+        let cli = Cli::try_parse_from([
+            "universe-sim",
+            "events",
+            "--state",
+            "universe.state",
+            "--galaxy",
+            "G-7",
+            "--region",
+            "-2,3,4",
+            "--kind",
+            "core-collapse-supernova",
+            "--object",
+            "S-12",
+            "--from-tick",
+            "100",
+            "--through-tick",
+            "200",
+        ])
+        .unwrap();
+        let CliCommand::Events(args) = cli.command else {
+            panic!("expected events command");
+        };
+        assert_eq!(args.galaxy, Some(GalaxyId::new(7)));
+        assert_eq!(args.region, Some(RegionCoord::new(-2, 3, 4)));
+        assert_eq!(args.kind, Some(AstroEventKind::CoreCollapseSupernova));
+        assert!(matches!(args.object, Some(ObjectId::Star(id)) if id.value() == 12));
+        assert_eq!(args.from_tick, Some(100));
+        assert_eq!(args.through_tick, Some(200));
+    }
+
+    #[test]
+    fn rejects_unknown_event_kind() {
+        assert!(
+            Cli::try_parse_from([
+                "universe-sim",
+                "events",
+                "--state",
+                "universe.state",
+                "--kind",
+                "supernova-ish",
+            ])
+            .is_err()
+        );
+    }
 
     #[test]
     fn parses_seeded_new_command() {

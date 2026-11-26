@@ -80,6 +80,18 @@ Inspect the retained history with:
 cargo run -- events --state universe.state
 ```
 
+Filter retained events by galaxy, region, kind, involved object, or inclusive
+tick range. `--object` matches the event's star, a related companion star, or a
+planet listed in its impacts. The default still shows the 50 most recent matches;
+use `--limit` to change that count.
+
+```console
+cargo run -- events --state universe.state \
+  --galaxy G-123 --region 18,-4,91 \
+  --kind core-collapse-supernova --from-tick 1000 --through-tick 5000
+cargo run -- events --state universe.state --object S-123456789 --limit 10
+```
+
 Run continuously in visible checkpoint batches until Ctrl+C:
 
 ```console
