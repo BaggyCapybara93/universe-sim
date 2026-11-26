@@ -4,3 +4,5 @@
   including precision validation, compatibility, and performance comparisons.
 - Clarified the fidelity roadmap: holistic simulation is the default direction,
   while selective and statistical simulation remain optional run modes.
+- Expanded the distributed simulation roadmap to cover cluster-aware execution,
+  coordination, recovery, and scaling for holistic simulation.
