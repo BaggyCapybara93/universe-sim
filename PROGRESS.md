@@ -1,5 +1,19 @@
 # Progress
 
+- Added the optional `gpu` feature with a `wgpu` compute kernel for batches of
+  independent local-frame Kepler orbits and a CPU `f32` batch fallback. WGSL
+  syntax/validation and CPU batch equivalence pass. This environment has no
+  compatible GPU adapter, so device execution and numerical GPU comparison
+  could not be verified here; the kernel is not connected to simulation state.
+- Added a reusable backend that holds its device and pipeline, plus a release
+  benchmark example covering 256 through 65,536 requests, transfers, readback,
+  and CPU/GPU error comparison. The benchmark cannot run here without an adapter.
+- Enabled the backend through optional `wgpu` 27.0.1 and `pollster`
+  dependencies. Offline lock resolution selected cached compatible transitive
+  versions because network access is unavailable. Default tests passed (96
+  library, 15 CLI unit, 9 CLI integration); GPU-feature tests passed (98, 15,
+  and 9), with hardware comparison skipped because no adapter is available.
+  All-feature Clippy passed with warnings denied.
 - Added an opt-in local-frame `f32` Kepler propagator returning AU and AU/year.
   It retains `f64` epoch/phase handling and does not alter simulation state.
   Comparison tests span 0.08–300 solar masses, 0.1–100 AU, eccentricity through

@@ -163,14 +163,45 @@ pub fn propagate_kepler(
 ///
 /// The returned position is in AU and velocity is in AU/year. Keeping the
 /// values local avoids losing orbital detail when galaxy-scale coordinates
-/// are converted to `f32`. Epoch subtraction and period reduction use `f64`
+/// are converted to `f32`. Epoch subtraction and phase reduction use `f64`
 /// so long simulation times retain their orbital phase. This experimental
 /// kernel does not change the authoritative simulation path.
 pub fn propagate_kepler_f32_local(
     elements: OrbitalElements,
     primary_mass: Mass,
     elapsed: SimDuration,
-) -> Result<([f32; 3], [f32; 3]), OrbitalError> {
+) -> Result<LocalF32OrbitState, OrbitalError> {
+    propagate_kepler_f32_parameters(prepare_kepler_f32_parameters(
+        elements,
+        primary_mass,
+        elapsed,
+    )?)
+}
+
+/// Propagates independent orbits on the CPU with local-frame `f32` arithmetic.
+pub fn propagate_kepler_f32_batch_local(
+    requests: &[(OrbitalElements, Mass, SimDuration)],
+) -> Result<Vec<LocalF32OrbitState>, OrbitalError> {
+    requests
+        .iter()
+        .map(|(elements, mass, elapsed)| propagate_kepler_f32_local(*elements, *mass, *elapsed))
+        .collect()
+}
+
+/// Host-relative orbit coordinates calculated in single precision.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalF32OrbitState {
+    /// Position relative to the host, in astronomical units.
+    pub position_au: [f32; 3],
+    /// Velocity relative to the host, in astronomical units per year.
+    pub velocity_au_per_year: [f32; 3],
+}
+
+pub(crate) fn prepare_kepler_f32_parameters(
+    elements: OrbitalElements,
+    primary_mass: Mass,
+    elapsed: SimDuration,
+) -> Result<[f32; 8], OrbitalError> {
     let mass_solar = primary_mass.solar_masses();
     let semi_major_axis_au = elements.semi_major_axis.astronomical_units();
     if !mass_solar.is_finite() || mass_solar <= 0.0 {
@@ -193,28 +224,48 @@ pub fn propagate_kepler_f32_local(
     let mean_anomaly = (elements.mean_anomaly_at_epoch.radians() + mean_motion * elapsed_seconds)
         .rem_euclid(std::f64::consts::TAU) as f32;
 
-    let a = semi_major_axis_au as f32;
-    let eccentricity = elements.eccentricity as f32;
     let mean_motion_per_year = (mean_motion * crate::time::SECONDS_PER_YEAR as f64) as f32;
     if !mean_motion_per_year.is_finite() || mean_motion_per_year <= 0.0 {
         return Err(OrbitalError::InvalidElements(
             "mean motion is outside the f32 range".to_owned(),
         ));
     }
+    Ok([
+        semi_major_axis_au as f32,
+        elements.eccentricity as f32,
+        elements.inclination.radians() as f32,
+        elements.longitude_of_ascending_node.radians() as f32,
+        elements.argument_of_periapsis.radians() as f32,
+        mean_anomaly,
+        mean_motion_per_year,
+        0.0,
+    ])
+}
+
+pub(crate) fn propagate_kepler_f32_parameters(
+    parameters: [f32; 8],
+) -> Result<LocalF32OrbitState, OrbitalError> {
+    let [
+        a,
+        eccentricity,
+        inclination,
+        node,
+        periapsis,
+        mean_anomaly,
+        mean_motion,
+        _,
+    ] = parameters;
     let eccentric_anomaly = solve_kepler_f32(mean_anomaly, eccentricity)?;
 
     let (sin_e, cos_e) = eccentric_anomaly.sin_cos();
     let one_minus_e_cos = 1.0_f32 - eccentricity * cos_e;
     let sqrt_one_minus_e2 = (1.0_f32 - eccentricity * eccentricity).sqrt();
     let plane_position = [a * (cos_e - eccentricity), a * sqrt_one_minus_e2 * sin_e];
-    let velocity_scale = mean_motion_per_year * a / one_minus_e_cos;
+    let velocity_scale = mean_motion * a / one_minus_e_cos;
     let plane_velocity = [
         -velocity_scale * sin_e,
         velocity_scale * sqrt_one_minus_e2 * cos_e,
     ];
-    let node = elements.longitude_of_ascending_node.radians() as f32;
-    let inclination = elements.inclination.radians() as f32;
-    let periapsis = elements.argument_of_periapsis.radians() as f32;
     let (sin_node, cos_node) = node.sin_cos();
     let (sin_inclination, cos_inclination) = inclination.sin_cos();
     let (sin_periapsis, cos_periapsis) = periapsis.sin_cos();
@@ -227,7 +278,10 @@ pub fn propagate_kepler_f32_local(
             sin_periapsis * sin_inclination * x + cos_periapsis * sin_inclination * y,
         ]
     };
-    Ok((rotate(plane_position), rotate(plane_velocity)))
+    Ok(LocalF32OrbitState {
+        position_au: rotate(plane_position),
+        velocity_au_per_year: rotate(plane_velocity),
+    })
 }
 
 fn solve_kepler_f32(mean_anomaly: f32, eccentricity: f32) -> Result<f32, OrbitalError> {
@@ -541,8 +595,7 @@ mod tests {
                             Velocity::default(),
                         )
                         .unwrap();
-                        let (position_32, velocity_32) =
-                            propagate_kepler_f32_local(elements, mass, elapsed).unwrap();
+                        let state_32 = propagate_kepler_f32_local(elements, mass, elapsed).unwrap();
                         let position_reference =
                             position_64.meters().map(|v| v / astronomical_unit);
                         let velocity_reference = velocity_64
@@ -550,14 +603,17 @@ mod tests {
                             .map(|v| v * crate::time::SECONDS_PER_YEAR as f64 / astronomical_unit);
                         let position_error = (0..3)
                             .map(|axis| {
-                                (f64::from(position_32[axis]) - position_reference[axis]).powi(2)
+                                (f64::from(state_32.position_au[axis]) - position_reference[axis])
+                                    .powi(2)
                             })
                             .sum::<f64>()
                             .sqrt()
                             / axis_au;
                         let velocity_error = (0..3)
                             .map(|axis| {
-                                (f64::from(velocity_32[axis]) - velocity_reference[axis]).powi(2)
+                                (f64::from(state_32.velocity_au_per_year[axis])
+                                    - velocity_reference[axis])
+                                    .powi(2)
                             })
                             .sum::<f64>()
                             .sqrt()
@@ -574,6 +630,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn local_f32_batch_matches_independent_single_orbit_calls() {
+        let elements = OrbitalElements::new(
+            Length::from_astronomical_units(3.0).unwrap(),
+            0.25,
+            Angle::from_degrees(10.0).unwrap(),
+            Angle::from_degrees(20.0).unwrap(),
+            Angle::from_degrees(30.0).unwrap(),
+            Angle::from_degrees(40.0).unwrap(),
+            SimDuration::ZERO,
+        )
+        .unwrap();
+        let mass = Mass::from_solar_masses(2.0).unwrap();
+        let requests = [
+            (elements, mass, SimDuration::ZERO),
+            (elements, mass, SimDuration::from_years(1_000_000).unwrap()),
+        ];
+        let batch = propagate_kepler_f32_batch_local(&requests).unwrap();
+        let independent: Vec<_> = requests
+            .iter()
+            .map(|(elements, mass, elapsed)| {
+                propagate_kepler_f32_local(*elements, *mass, *elapsed).unwrap()
+            })
+            .collect();
+        assert_eq!(batch, independent);
     }
 
     #[test]

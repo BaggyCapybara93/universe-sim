@@ -1,9 +1,11 @@
-//! Dependency-free foundations for a deterministic astrophysical simulator.
+//! Foundations for a deterministic astrophysical simulator.
 
 pub mod chemistry;
 pub mod config;
 pub mod events;
 mod galaxy;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 pub mod id;
 pub mod matter;
 pub mod objects;
@@ -30,7 +32,10 @@ pub use objects::{
     PlanetImpactKind, PlanetStatus, PlanetaryComposition, ProtoplanetaryDisk, Star, StarCluster,
     StarSystem, StellarInteractionKind, StellarStage,
 };
-pub use orbital::{GravityBody, OrbitalElements, leapfrog_step, propagate_kepler};
+pub use orbital::{
+    GravityBody, LocalF32OrbitState, OrbitalElements, leapfrog_step, propagate_kepler,
+    propagate_kepler_f32_batch_local, propagate_kepler_f32_local,
+};
 pub use region::{GalaxyRegion, MaterializedRegion, RegionCoord};
 pub use simulation::{MAX_CONCURRENT_GALAXIES, Universe};
 pub use time::{SimDuration, SimulationClock, TickDuration};

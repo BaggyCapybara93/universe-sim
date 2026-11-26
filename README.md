@@ -500,3 +500,18 @@ semi-major axis and velocity error below `3e-5` times the circular speed at that
 axis. These bounds cover this test matrix only and do not establish full-run
 compatibility, save/load equivalence, cross-device determinism, or a performance
 gain.
+
+An optional `gpu` Cargo feature adds a `wgpu` compute kernel for batches of
+independent orbits. It uses the same prepared `f32` parameters and output units;
+the reusable `GpuKeplerBackend` avoids recreating its device and pipeline for
+each batch, and the CPU batch API remains available when no adapter exists.
+Build and validate that feature with `cargo test --features gpu`. Compare the
+CPU and GPU batches, including input preparation and transfers, with:
+
+```console
+cargo run --release --features gpu --example gpu_benchmark
+```
+
+GPU execution requires a compatible adapter, and this backend is not yet
+connected to authoritative universe advancement or benchmarked against full
+universe workloads.

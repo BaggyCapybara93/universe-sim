@@ -107,8 +107,8 @@ Implemented in the current deterministic planetary-system model:
 - Compare the `f32` implementation against the existing `f64` behavior with
   documented error bounds for orbital stability, matter budgets, events, and
   save/load continuation. Define state-format migration and determinism rules.
-- Add an optional `wgpu` compute backend, starting with batched independent
-  orbit propagation. Keep the CPU backend available as a fallback.
+- [x] Add an optional `wgpu` compute backend for batched independent orbit
+  propagation, with a local-frame `f32` kernel and CPU batch fallback.
 - Benchmark complete CPU and GPU workloads, including data transfers, across
   representative population sizes. Establish numerical and reproducibility
   expectations across backends and devices before using GPU results as
