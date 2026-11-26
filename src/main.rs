@@ -138,7 +138,7 @@ struct SimulateArgs {
     )]
     galaxies_at_once: NonZeroUsize,
 
-    /// Compute stable-planet orbit batches with the optional wgpu backend.
+    /// Compute independent planet orbit batches with the optional wgpu backend.
     #[cfg(feature = "gpu")]
     #[arg(long, value_enum, default_value_t = ComputeBackend::Cpu)]
     backend: ComputeBackend,
