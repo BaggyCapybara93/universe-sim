@@ -1,5 +1,12 @@
 # Progress
 
+- Added an opt-in local-frame `f32` Kepler propagator returning AU and AU/year.
+  It retains `f64` epoch/phase handling and does not alter simulation state.
+  Comparison tests span 0.08–300 solar masses, 0.1–100 AU, eccentricity through
+  0.9, and 13.7 Gyr; normalized position and velocity errors stay below 3e-5.
+- This is a precision prototype only: full simulation migration, persistence
+  compatibility, performance comparison, cross-device determinism, and `wgpu`
+  execution remain open.
 - Added `export` CSV output for selected history records and materialized
   population/matter summaries. Inclusive tick filters apply to events and
   encounters; CSV field escaping and input/output path protection are covered.

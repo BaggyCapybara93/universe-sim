@@ -159,6 +159,95 @@ pub fn propagate_kepler(
     ))
 }
 
+/// Propagates a Kepler orbit with `f32` arithmetic in a host-centered frame.
+///
+/// The returned position is in AU and velocity is in AU/year. Keeping the
+/// values local avoids losing orbital detail when galaxy-scale coordinates
+/// are converted to `f32`. Epoch subtraction and period reduction use `f64`
+/// so long simulation times retain their orbital phase. This experimental
+/// kernel does not change the authoritative simulation path.
+pub fn propagate_kepler_f32_local(
+    elements: OrbitalElements,
+    primary_mass: Mass,
+    elapsed: SimDuration,
+) -> Result<([f32; 3], [f32; 3]), OrbitalError> {
+    let mass_solar = primary_mass.solar_masses();
+    let semi_major_axis_au = elements.semi_major_axis.astronomical_units();
+    if !mass_solar.is_finite() || mass_solar <= 0.0 {
+        return Err(OrbitalError::InvalidPrimaryMass);
+    }
+    if !semi_major_axis_au.is_finite() || semi_major_axis_au <= 0.0 {
+        return Err(OrbitalError::InvalidElements(
+            "semi-major axis must be finite and greater than zero".to_owned(),
+        ));
+    }
+
+    let elapsed_seconds = if elapsed >= elements.epoch {
+        (elapsed.seconds() - elements.epoch.seconds()) as f64
+    } else {
+        -((elements.epoch.seconds() - elapsed.seconds()) as f64)
+    };
+    let mean_motion = (GRAVITATIONAL_CONSTANT * primary_mass.kilograms()
+        / elements.semi_major_axis.meters().powi(3))
+    .sqrt();
+    let mean_anomaly = (elements.mean_anomaly_at_epoch.radians() + mean_motion * elapsed_seconds)
+        .rem_euclid(std::f64::consts::TAU) as f32;
+
+    let a = semi_major_axis_au as f32;
+    let eccentricity = elements.eccentricity as f32;
+    let mean_motion_per_year = (mean_motion * crate::time::SECONDS_PER_YEAR as f64) as f32;
+    if !mean_motion_per_year.is_finite() || mean_motion_per_year <= 0.0 {
+        return Err(OrbitalError::InvalidElements(
+            "mean motion is outside the f32 range".to_owned(),
+        ));
+    }
+    let eccentric_anomaly = solve_kepler_f32(mean_anomaly, eccentricity)?;
+
+    let (sin_e, cos_e) = eccentric_anomaly.sin_cos();
+    let one_minus_e_cos = 1.0_f32 - eccentricity * cos_e;
+    let sqrt_one_minus_e2 = (1.0_f32 - eccentricity * eccentricity).sqrt();
+    let plane_position = [a * (cos_e - eccentricity), a * sqrt_one_minus_e2 * sin_e];
+    let velocity_scale = mean_motion_per_year * a / one_minus_e_cos;
+    let plane_velocity = [
+        -velocity_scale * sin_e,
+        velocity_scale * sqrt_one_minus_e2 * cos_e,
+    ];
+    let node = elements.longitude_of_ascending_node.radians() as f32;
+    let inclination = elements.inclination.radians() as f32;
+    let periapsis = elements.argument_of_periapsis.radians() as f32;
+    let (sin_node, cos_node) = node.sin_cos();
+    let (sin_inclination, cos_inclination) = inclination.sin_cos();
+    let (sin_periapsis, cos_periapsis) = periapsis.sin_cos();
+    let rotate = |[x, y]: [f32; 2]| {
+        [
+            (cos_node * cos_periapsis - sin_node * sin_periapsis * cos_inclination) * x
+                + (-cos_node * sin_periapsis - sin_node * cos_periapsis * cos_inclination) * y,
+            (sin_node * cos_periapsis + cos_node * sin_periapsis * cos_inclination) * x
+                + (-sin_node * sin_periapsis + cos_node * cos_periapsis * cos_inclination) * y,
+            sin_periapsis * sin_inclination * x + cos_periapsis * sin_inclination * y,
+        ]
+    };
+    Ok((rotate(plane_position), rotate(plane_velocity)))
+}
+
+fn solve_kepler_f32(mean_anomaly: f32, eccentricity: f32) -> Result<f32, OrbitalError> {
+    let mut eccentric_anomaly = if eccentricity < 0.8_f32 {
+        mean_anomaly
+    } else {
+        std::f32::consts::PI
+    };
+    for _ in 0..24 {
+        let residual = eccentric_anomaly - eccentricity * eccentric_anomaly.sin() - mean_anomaly;
+        let derivative = 1.0_f32 - eccentricity * eccentric_anomaly.cos();
+        let correction = residual / derivative;
+        eccentric_anomaly -= correction;
+        if correction.abs() < 2.0e-6_f32 || residual.abs() < 2.0e-6_f32 {
+            return Ok(eccentric_anomaly);
+        }
+    }
+    Err(OrbitalError::KeplerDidNotConverge)
+}
+
 fn solve_kepler(mean_anomaly: f64, eccentricity: f64) -> Result<f64, OrbitalError> {
     let mut eccentric_anomaly = if eccentricity < 0.8 {
         mean_anomaly
@@ -422,6 +511,68 @@ mod tests {
             assert!(((dot(h, h) - expected_h_squared) / expected_h_squared).abs() < 1e-11);
             assert!(radius >= axis.meters() * (1.0 - elements.eccentricity()) * (1.0 - 1e-12));
             assert!(radius <= axis.meters() * (1.0 + elements.eccentricity()) * (1.0 + 1e-12));
+        }
+    }
+
+    #[test]
+    fn local_f32_kepler_matches_f64_over_representative_orbits_and_times() {
+        let astronomical_unit = crate::units::METERS_PER_ASTRONOMICAL_UNIT;
+        for mass_solar in [0.08, 1.0, 300.0] {
+            let mass = Mass::from_solar_masses(mass_solar).unwrap();
+            for axis_au in [0.1, 1.0, 100.0] {
+                for eccentricity in [0.0, 0.65, 0.9] {
+                    let elements = OrbitalElements::new(
+                        Length::from_astronomical_units(axis_au).unwrap(),
+                        eccentricity,
+                        Angle::from_degrees(25.0).unwrap(),
+                        Angle::from_degrees(40.0).unwrap(),
+                        Angle::from_degrees(70.0).unwrap(),
+                        Angle::from_degrees(13.0).unwrap(),
+                        SimDuration::from_years(12_000).unwrap(),
+                    )
+                    .unwrap();
+                    for years in [0, 1, 1_000_000, 1_000_000_000, 13_700_000_000] {
+                        let elapsed = SimDuration::from_years(years).unwrap();
+                        let (position_64, velocity_64) = propagate_kepler(
+                            elements,
+                            mass,
+                            elapsed,
+                            Position::default(),
+                            Velocity::default(),
+                        )
+                        .unwrap();
+                        let (position_32, velocity_32) =
+                            propagate_kepler_f32_local(elements, mass, elapsed).unwrap();
+                        let position_reference =
+                            position_64.meters().map(|v| v / astronomical_unit);
+                        let velocity_reference = velocity_64
+                            .meters_per_second()
+                            .map(|v| v * crate::time::SECONDS_PER_YEAR as f64 / astronomical_unit);
+                        let position_error = (0..3)
+                            .map(|axis| {
+                                (f64::from(position_32[axis]) - position_reference[axis]).powi(2)
+                            })
+                            .sum::<f64>()
+                            .sqrt()
+                            / axis_au;
+                        let velocity_error = (0..3)
+                            .map(|axis| {
+                                (f64::from(velocity_32[axis]) - velocity_reference[axis]).powi(2)
+                            })
+                            .sum::<f64>()
+                            .sqrt()
+                            / (std::f64::consts::TAU * (mass_solar / axis_au).sqrt());
+                        assert!(
+                            position_error < 3.0e-5,
+                            "position error {position_error:e}, mass={mass_solar}, axis={axis_au}, e={eccentricity}, years={years}"
+                        );
+                        assert!(
+                            velocity_error < 3.0e-5,
+                            "velocity error {velocity_error:e}, mass={mass_solar}, axis={axis_au}, e={eccentricity}, years={years}"
+                        );
+                    }
+                }
+            }
         }
     }
 

@@ -102,6 +102,8 @@ Implemented in the current deterministic planetary-system model:
 - Before adding GPU execution, migrate simulation calculations from `f64` to
   `f32` in stages. Audit value ranges and precision, using normalized units or
   local coordinate frames where necessary to avoid overflow and precision loss.
+- [x] Prototype local-frame `f32` Kepler propagation in AU and AU/year, with
+  long-time phase reduction checked against the existing `f64` kernel.
 - Compare the `f32` implementation against the existing `f64` behavior with
   documented error bounds for orbital stability, matter budgets, events, and
   save/load continuation. Define state-format migration and determinism rules.

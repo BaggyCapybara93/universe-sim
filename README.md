@@ -483,3 +483,20 @@ same machine and toolchain.
 | small | 42 | 64 | 10,000 | 4 | 0.639 | 2.699 | `1a53b8c812d1ca83` |
 | large | 918273645 | 512 | 1,000,000 | 1 | 5.123 | 63.188 | `94b1a3795f9c05e2` |
 | large | 918273645 | 512 | 1,000,000 | 4 | 3.059 | 56.230 | `94b1a3795f9c05e2` |
+
+## `f32` precision prototype
+
+`orbital::propagate_kepler_f32_local` is an opt-in CPU prototype for the staged
+GPU precision work. It returns host-relative positions in AU and velocities in
+AU/year so `f32` does not need to represent galaxy-scale SI coordinates. It
+keeps epoch subtraction and long-time phase calculation in `f64`, then runs the
+Kepler solve, rotation, and local state calculation in `f32`. The existing
+simulation and saved state remain `f64`.
+
+The comparison test covers stellar masses from 0.08 to 300 solar masses, axes
+from 0.1 to 100 AU, eccentricities through 0.9, and elapsed times through 13.7
+billion years. Its error bounds are position error below `3e-5` times the
+semi-major axis and velocity error below `3e-5` times the circular speed at that
+axis. These bounds cover this test matrix only and do not establish full-run
+compatibility, save/load equivalence, cross-device determinism, or a performance
+gain.
