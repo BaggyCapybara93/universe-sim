@@ -1534,6 +1534,17 @@ pub struct ProtoplanetaryDisk {
     pub(super) remaining_mass: Mass,
     pub(super) formed_at: SimDuration,
     pub(super) dissipates_at: SimDuration,
+    pub(super) accounting_started_at: SimDuration,
+    pub(super) unrecorded_mass: Mass,
+    pub(super) accreted: Option<DiskAccretion>,
+    pub(super) dispersed_mass: Mass,
+    pub(super) birth_metallicity: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct DiskAccretion {
+    pub(super) planets: Mass,
+    pub(super) moons: Mass,
 }
 
 impl ProtoplanetaryDisk {
@@ -1561,6 +1572,41 @@ impl ProtoplanetaryDisk {
     pub const fn dissipates_at(&self) -> SimDuration {
         self.dissipates_at
     }
+
+    pub const fn accounting_started_at(&self) -> SimDuration {
+        self.accounting_started_at
+    }
+    pub const fn unrecorded_mass(&self) -> Mass {
+        self.unrecorded_mass
+    }
+    pub fn mass_transferred_to_planets(&self) -> Mass {
+        self.accreted.map_or(Mass::ZERO, |mass| mass.planets)
+    }
+    pub fn mass_transferred_to_moons(&self) -> Mass {
+        self.accreted.map_or(Mass::ZERO, |mass| mass.moons)
+    }
+    pub const fn dispersed_mass(&self) -> Mass {
+        self.dispersed_mass
+    }
+    pub const fn birth_metallicity(&self) -> f64 {
+        self.birth_metallicity
+    }
+    pub(crate) fn accretion_time(&self) -> Option<SimDuration> {
+        self.formed_at
+            .checked_add(SimDuration::from_seconds(5_000_000 * SECONDS_PER_YEAR))
+            .map(|time| time.max(self.accounting_started_at))
+    }
+    pub(crate) fn dispersal_time(&self) -> SimDuration {
+        self.dissipates_at.max(self.accounting_started_at)
+    }
+
+    pub(super) fn disperse(&mut self) {
+        if self.remaining_mass > Mass::ZERO {
+            self.dispersed_mass = self.remaining_mass;
+            self.remaining_mass = Mass::ZERO;
+        }
+    }
+
     pub fn is_active_at(&self, elapsed: SimDuration) -> bool {
         elapsed < self.dissipates_at
     }

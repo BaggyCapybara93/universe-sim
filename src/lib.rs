@@ -23,7 +23,7 @@ pub use id::{
     AsteroidBeltId, AsteroidId, CometCloudId, CometId, DebrisDiskId, GalaxyId, GasCloudId, MoonId,
     PlanetId, ProtoplanetaryDiskId, StarClusterId, StarId, StarSystemId, UniverseId,
 };
-pub use matter::MatterInventory;
+pub use matter::{DiskMatterWindow, MatterInventory};
 pub use objects::{
     AGNPhase, Asteroid, AsteroidBelt, CentralBlackHole, CloudShock, Comet, CometCloud, DebrisDisk,
     DynamicsMode, Galaxy, GalaxyCatalogEntry, GalaxyMorphology, GasCloud, GasCloudKind,

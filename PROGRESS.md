@@ -1,5 +1,18 @@
 # Progress
 
+- Added a protoplanetary disk ledger. Newly formed planets and moons debit
+  their disk, and left-over matter moves into a tracked dispersed reservoir at
+  disk expiry. `stats` accepts an inclusive tick window for opening and
+  closing balances, funding, accretion, and dispersal. Disk inspection and CSV
+  summaries show the same recorded transfers. State format 22 tracks flows
+  with the disk's birth-metallicity proxy and starts migrated disk histories
+  at their saved balances.
+- Verified disk mass and metal-proxy conservation, budget limits, inclusive
+  tick windows, and checkpoint and region replay. Default and all-feature
+  tests, all-feature Clippy, the release build, and the benchmark smoke test
+  passed. An existing format-20 checkpoint loaded with its past disk balances
+  identified as unrecorded where applicable.
+
 - Added rogue planets with deterministic ballistic drift from the stellar
   ejection time, birth-system ancestry, and `rogue-planets` and `inspect`
   output. Existing moons follow the drifting planet. State format 21 records

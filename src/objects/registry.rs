@@ -13,7 +13,7 @@ use crate::time::{SECONDS_PER_YEAR, SimDuration};
 use crate::units::{METERS_PER_PARSEC, Mass, Position, Velocity};
 
 use super::{
-    Asteroid, AsteroidBelt, CloudShock, Comet, CometCloud, DebrisDisk, DynamicsMode,
+    Asteroid, AsteroidBelt, CloudShock, Comet, CometCloud, DebrisDisk, DiskAccretion, DynamicsMode,
     GalacticComponent, Galaxy, GalaxyCatalogEntry, GalaxyMorphology, GasCloud, GasCloudKind, Moon,
     ObjectCounts, ObjectError, ObjectId, ObjectRef, PARALLEL_SYSTEM_THRESHOLD, Planet,
     ProtoplanetaryDisk, Star, StarCluster, StarSystem, StellarInteractionKind, StellarStage,
@@ -610,9 +610,11 @@ impl ObjectRegistry {
                     system_id,
                     Mass::from_solar_masses(mass_solar)?,
                     SimDuration::ZERO,
+                    source.composition.metallicity(),
                     &mut rng,
                 )?;
                 disk.formed_at = formation_time;
+                disk.accounting_started_at = formation_time;
                 disk.initial_mass = Mass::from_solar_masses(
                     disk.initial_mass
                         .solar_masses()
@@ -688,7 +690,7 @@ impl ObjectRegistry {
         Ok(events)
     }
 
-    /// Forms planets from active disks after a deterministic accretion delay.
+    /// Settles disk accretion and dispersal through the given simulation time.
     pub(crate) fn advance_planetary_formation_to(
         &mut self,
         seed: u64,
@@ -699,7 +701,21 @@ impl ObjectRegistry {
         for system_id in system_ids {
             self.advance_planetary_formation_in(system_id, seed, config, elapsed)?;
         }
+        for disk in self.protoplanetary_disks.values_mut() {
+            if disk.dispersal_time() <= elapsed {
+                disk.disperse();
+            }
+        }
         self.validate()
+    }
+
+    pub(crate) fn start_legacy_disk_accounting(&mut self, elapsed: SimDuration) {
+        for disk in self.protoplanetary_disks.values_mut() {
+            disk.accounting_started_at = disk.formed_at.max(elapsed);
+            if disk.dissipates_at <= elapsed {
+                disk.disperse();
+            }
+        }
     }
 
     pub(super) fn advance_planetary_formation_in(
@@ -710,30 +726,44 @@ impl ObjectRegistry {
         elapsed: SimDuration,
     ) -> Result<(), ObjectError> {
         let system = &self.star_systems[&system_id];
-        if !system.planet_ids.is_empty() {
-            return Ok(());
-        }
         let Some(&disk_id) = system.protoplanetary_disk_ids.first() else {
             return Ok(());
         };
         let disk = &self.protoplanetary_disks[&disk_id];
-        if disk.remaining_mass.kilograms() == 0.0 {
+        if disk.remaining_mass == Mass::ZERO {
             return Ok(());
         }
-        let accretion_delay = SimDuration::from_seconds(5_000_000 * SECONDS_PER_YEAR);
-        let formation_time = disk
-            .formed_at
-            .checked_add(accretion_delay)
-            .ok_or_else(|| ObjectError("planet formation time overflow".to_owned()))?;
-        if elapsed < formation_time {
-            return Ok(());
+        let dispersal_time = disk.dispersal_time();
+        if disk.accreted.is_none()
+            && system.planet_ids.is_empty()
+            && let Some(formation_time) = disk.accretion_time()
+            && formation_time < dispersal_time
+            && formation_time <= elapsed
+        {
+            self.accrete_disk(disk_id, seed, config, formation_time)?;
         }
+        Ok(())
+    }
+
+    fn accrete_disk(
+        &mut self,
+        disk_id: ProtoplanetaryDiskId,
+        seed: u64,
+        config: GenerationConfig,
+        formation_time: SimDuration,
+    ) -> Result<(), ObjectError> {
+        let disk = &self.protoplanetary_disks[&disk_id];
+        let system_id = disk.system_id;
+        let system = &self.star_systems[&system_id];
         let star = &self.stars[&system.star_id];
-        if formation_time >= disk.dissipates_at || star.current_mass.kilograms() == 0.0 {
+        if star.current_mass == Mass::ZERO {
             self.protoplanetary_disks
                 .get_mut(&disk_id)
                 .expect("disk exists")
-                .remaining_mass = Mass::from_kilograms(0.0)?;
+                .accreted = Some(DiskAccretion {
+                planets: Mass::ZERO,
+                moons: Mass::ZERO,
+            });
             return Ok(());
         }
         let mut rng = StableRng::new(derive_object_seed(
@@ -751,6 +781,9 @@ impl ObjectRegistry {
         let material = star.birth_composition;
         let mut planets = Vec::with_capacity(radii.len());
         let mut moons = Vec::new();
+        let mut remaining = disk.remaining_mass.kilograms();
+        let mut planet_mass = 0.0;
+        let mut moon_mass = 0.0;
         for (index, orbit_au) in radii.into_iter().enumerate() {
             let index = u64::try_from(index).expect("planet index fits in u64");
             let planet_id = PlanetId::new(derive_object_seed(
@@ -772,6 +805,12 @@ impl ObjectRegistry {
                 formation_time,
                 config,
             )?;
+            let kilograms = planet.mass.kilograms();
+            if kilograms > remaining {
+                continue;
+            }
+            remaining -= kilograms;
+            planet_mass += kilograms;
             let moon_count = super::planetary::generate_moon_count(&mut rng, planet.mass);
             for moon_index in 0..moon_count {
                 let moon_id = MoonId::new(derive_object_seed(
@@ -791,12 +830,20 @@ impl ObjectRegistry {
                     orbit_au,
                     formation_time,
                     &mut rng,
-                )? {
+                )? && moon.mass.kilograms() <= remaining
+                {
+                    remaining -= moon.mass.kilograms();
+                    moon_mass += moon.mass.kilograms();
                     moons.push(moon);
                 }
             }
             planets.push(planet);
         }
+        let remaining_mass = Mass::from_kilograms(remaining)?;
+        let accreted = DiskAccretion {
+            planets: Mass::from_kilograms(planet_mass)?,
+            moons: Mass::from_kilograms(moon_mass)?,
+        };
         let system = self
             .star_systems
             .get_mut(&system_id)
@@ -809,10 +856,12 @@ impl ObjectRegistry {
             .extend(planets.into_iter().map(|planet| (planet.id, planet)));
         self.moons
             .extend(moons.into_iter().map(|moon| (moon.id, moon)));
-        self.protoplanetary_disks
+        let disk = self
+            .protoplanetary_disks
             .get_mut(&disk_id)
-            .expect("disk exists")
-            .remaining_mass = Mass::from_kilograms(0.0)?;
+            .expect("disk exists");
+        disk.remaining_mass = remaining_mass;
+        disk.accreted = Some(accreted);
         Ok(())
     }
 

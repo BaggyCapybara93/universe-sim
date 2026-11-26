@@ -146,7 +146,8 @@ sampled individual bodies.
 Current population and matter totals cover materialized regions only. Recorded
 history includes events retained from unloaded regions. The tracked matter total
 excludes aggregate small-body populations because they may overlap sampled
-individual bodies; it is an inventory, not a whole-universe conservation total.
+individual bodies. See [protoplanetary disk matter](#protoplanetary-disk-matter)
+for disk transfers and the inclusive tick window available in `stats`.
 
 Inspect a particular generated object using an ID shown in the state or another
 inspection result:
@@ -238,13 +239,39 @@ of the resulting helium to metals; massive-star winds use 20% and 8%; explosive
 remnant/disruption ejecta use 35% and 20%. Added metals follow a fixed C/O/Fe/other
 split of 18/44/10/28%. Other losses retain the birth composition. These conversions
 preserve the modeled ejecta mass; nuclear binding-energy losses are omitted.
-This is instantaneous local mixing, not an expanding supernova-remnant or
-hydrodynamics model. Whole-universe matter accounting for the existing planetary
-formation, disk dissipation, and destruction prescriptions remains future work.
+The model mixes ejecta into the source cloud instantaneously.
 
 State format 13 stores stellar birth compositions. Older states reconstruct
 birth compositions from stored metallicity; historical mass loss is not
 deposited again.
+
+## Protoplanetary disk matter
+
+Planets and moons formed during simulation draw their actual mass from their
+protoplanetary disk. A disk evaluates candidates at its accretion time in
+deterministic orbit order. A candidate must fit the available balance, so a
+mass-limited disk can form fewer bodies than the configured population target.
+Unspent mass stays in the disk until dispersal, then moves into a separate
+tracked reservoir outside the star-forming clouds.
+
+```console
+cargo run -- stats --state universe.state
+cargo run -- stats --state universe.state --from-tick 15000 --through-tick 20000
+cargo run -- inspect --state universe.state PD-123
+```
+
+The disk window covers the listed ticks in materialized regions. Opening mass
+is the balance at the preceding tick. Opening balance plus mass added during
+the window equals transfers to planets and moons, dispersal, and the closing
+balance. The main inventory and population counts describe the saved tick.
+CSV summary exports include cumulative disk flows through the saved tick.
+
+State format 22 saves disk transfers and the disk's birth metallicity. Older
+states start disk accounting at their saved clock using their remaining disk
+mass. Previously removed disk mass and disks that had already expired at
+generation appear as unrecorded history. Pre-existing bodies generated at the
+start of a region are part of its initial matter inventory. Non-origin regions
+reconstruct disk balances through the usual deterministic region replay.
 
 ## Compact-binary outcomes
 
@@ -397,7 +424,7 @@ checkpoints, the last saved eccentricity seeds the ejection reference orbit.
 - The configuration reader supports the settings demonstrated in
   `cosmos.toml`. It is deliberately not a complete TOML implementation.
 - State files carry explicit format, simulation, generation, and RNG versions.
-  The earlier clock-only version 1 and object versions 2 through 20 are migrated;
+  The earlier clock-only version 1 and object versions 2 through 21 are migrated;
   unknown versions are rejected rather than silently misinterpreted.
 - Galactic populations use disk, bulge, and halo spatial/velocity profiles,
   correlated age and metallicity, a broken-power-law stellar mass function,
@@ -469,20 +496,21 @@ checkpoints, the last saved eccentricity seeds the ejection reference orbit.
 
 ## Validation and performance baselines
 
-`ObjectRegistry::matter_inventory()` reports gas, stars, active protoplanetary
-disks, planets, moons, individual asteroids and comets, and aggregate small-body
-mass for a materialized region. `Universe::matter_inventories()` covers every
-materialized region, including the primary origin. Aggregate populations are
+`ObjectRegistry::matter_inventory()` reports gas, stars, active and dispersed
+protoplanetary disk material, planets, moons, individual asteroids and comets,
+and aggregate small-body mass for a materialized region.
+`Universe::matter_inventories()` covers every materialized region, including
+the primary origin. Aggregate populations are
 listed separately because their masses can overlap the sampled individual
-bodies. Gas metal mass is exact within the stored six-component reservoir;
-stellar and disk metal values are birth-composition proxies. The inventory is
-an observable budget, not a claim of whole-universe conservation: planetary
-formation, disk dissipation, binary-accreted chemistry, and the composition of
-stellar interiors still need fully closed material ledgers.
+bodies. Gas metal mass is exact within the stored six-component reservoir.
+Stars and disk material use birth-metallicity proxies, including modeled
+transfers to planets and moons and dispersed material. Planetary impact debris,
+binary-accreted chemistry, and stellar interiors require separate models.
 
 The validation suite checks that stellar feedback conserves stellar-plus-gas
 mass over 12 billion years, that a new star and its disk are funded by gas,
-and that the modeled metal proxy grows when ejecta are enriched. It also
+that disk matter balances through accretion and dispersal, and that the modeled
+metal proxy grows when ejecta are enriched. It also
 checks orbital energy and angular momentum over a billion-year analytical
 Kepler orbit and a thousand-year leapfrog integration. A fixed-seed sampling
 test checks the two *conditional* stellar mass-function slopes against the

@@ -11,10 +11,10 @@ use crate::time::SimDuration;
 use crate::units::{Angle, Length, Luminosity, Mass, Position, Temperature, Velocity};
 
 use super::{
-    Asteroid, AsteroidBelt, CloudShock, Comet, CometCloud, DebrisDisk, GalacticComponent, Galaxy,
-    GasCloud, GasCloudKind, Moon, MoonFormationHistory, MoonOrigin, ObjectError, ObjectRegistry,
-    Planet, PlanetAtmosphere, PlanetStatus, PlanetaryComposition, ProtoplanetaryDisk,
-    RogueTrajectory, Star, StarCluster, StarSystem, StellarStage,
+    Asteroid, AsteroidBelt, CloudShock, Comet, CometCloud, DebrisDisk, DiskAccretion,
+    GalacticComponent, Galaxy, GasCloud, GasCloudKind, Moon, MoonFormationHistory, MoonOrigin,
+    ObjectError, ObjectRegistry, Planet, PlanetAtmosphere, PlanetStatus, PlanetaryComposition,
+    ProtoplanetaryDisk, RogueTrajectory, Star, StarCluster, StarSystem, StellarStage,
 };
 
 impl ObjectRegistry {
@@ -355,9 +355,18 @@ impl ObjectRegistry {
             .expect("writing to a String cannot fail");
         }
         for disk in self.protoplanetary_disks.values() {
+            let (planets, moons) = disk.accreted.map_or_else(
+                || ("-".to_owned(), "-".to_owned()),
+                |mass| {
+                    (
+                        float_bits(mass.planets.kilograms()),
+                        float_bits(mass.moons.kilograms()),
+                    )
+                },
+            );
             writeln!(
                 output,
-                "Q|{}|{}|{}|{}|{}|{}|{}|{}",
+                "Q|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{planets}|{moons}",
                 disk.id.value(),
                 disk.system_id.value(),
                 float_bits(disk.inner_radius.meters()),
@@ -365,7 +374,11 @@ impl ObjectRegistry {
                 float_bits(disk.initial_mass.kilograms()),
                 float_bits(disk.remaining_mass.kilograms()),
                 disk.formed_at.seconds(),
-                disk.dissipates_at.seconds()
+                disk.dissipates_at.seconds(),
+                disk.accounting_started_at.seconds(),
+                float_bits(disk.unrecorded_mass.kilograms()),
+                float_bits(disk.dispersed_mass.kilograms()),
+                float_bits(disk.birth_metallicity),
             )
             .expect("writing to a String cannot fail");
         }
@@ -373,6 +386,7 @@ impl ObjectRegistry {
 
     pub(crate) fn decode<'a>(lines: impl Iterator<Item = &'a str>) -> Result<Self, ObjectError> {
         let mut registry = Self::default();
+        let mut legacy_disks = Vec::new();
         for line in lines {
             if line.is_empty() {
                 continue;
@@ -1036,7 +1050,70 @@ impl ObjectRegistry {
                     super::insert_unique(&mut registry.debris_disks, disk.id, disk, "debris disk")?;
                 }
                 Some("Q") => {
-                    require_field_count(&fields, 9, "protoplanetary disk")?;
+                    let has_accounting = fields.len() == 15;
+                    if !has_accounting {
+                        require_field_count(&fields, 9, "protoplanetary disk")?;
+                    }
+                    let initial_mass = Mass::from_kilograms(parse_float_bits(
+                        fields[5],
+                        "protoplanetary-disk initial mass",
+                    )?)?;
+                    let remaining_mass = Mass::from_kilograms(parse_float_bits(
+                        fields[6],
+                        "protoplanetary-disk remaining mass",
+                    )?)?;
+                    let formed_at = SimDuration::from_seconds(parse_number(
+                        fields[7],
+                        "protoplanetary-disk formation time",
+                    )?);
+                    let (
+                        accounting_started_at,
+                        unrecorded_mass,
+                        dispersed_mass,
+                        birth_metallicity,
+                        accreted,
+                    ) = if has_accounting {
+                        let accreted = if fields[13] == "-" && fields[14] == "-" {
+                            None
+                        } else {
+                            Some(DiskAccretion {
+                                planets: Mass::from_kilograms(parse_float_bits(
+                                    fields[13],
+                                    "disk planet transfer mass",
+                                )?)?,
+                                moons: Mass::from_kilograms(parse_float_bits(
+                                    fields[14],
+                                    "disk moon transfer mass",
+                                )?)?,
+                            })
+                        };
+                        (
+                            SimDuration::from_seconds(parse_number(
+                                fields[9],
+                                "disk accounting start time",
+                            )?),
+                            Mass::from_kilograms(parse_float_bits(
+                                fields[10],
+                                "unrecorded disk mass",
+                            )?)?,
+                            Mass::from_kilograms(parse_float_bits(
+                                fields[11],
+                                "dispersed disk mass",
+                            )?)?,
+                            parse_float_bits(fields[12], "disk birth metallicity")?,
+                            accreted,
+                        )
+                    } else {
+                        (
+                            formed_at,
+                            Mass::from_kilograms(
+                                initial_mass.kilograms() - remaining_mass.kilograms(),
+                            )?,
+                            Mass::ZERO,
+                            0.0,
+                            None,
+                        )
+                    };
                     let disk = ProtoplanetaryDisk {
                         id: ProtoplanetaryDiskId::new(parse_number(
                             fields[1],
@@ -1054,23 +1131,22 @@ impl ObjectRegistry {
                             fields[4],
                             "protoplanetary-disk outer radius",
                         )?)?,
-                        initial_mass: Mass::from_kilograms(parse_float_bits(
-                            fields[5],
-                            "protoplanetary-disk initial mass",
-                        )?)?,
-                        remaining_mass: Mass::from_kilograms(parse_float_bits(
-                            fields[6],
-                            "protoplanetary-disk remaining mass",
-                        )?)?,
-                        formed_at: SimDuration::from_seconds(parse_number(
-                            fields[7],
-                            "protoplanetary-disk formation time",
-                        )?),
+                        initial_mass,
+                        remaining_mass,
+                        formed_at,
                         dissipates_at: SimDuration::from_seconds(parse_number(
                             fields[8],
                             "protoplanetary-disk dissipation time",
                         )?),
+                        accounting_started_at,
+                        unrecorded_mass,
+                        accreted,
+                        dispersed_mass,
+                        birth_metallicity,
                     };
+                    if !has_accounting {
+                        legacy_disks.push(disk.id);
+                    }
                     super::insert_unique(
                         &mut registry.protoplanetary_disks,
                         disk.id,
@@ -1102,6 +1178,16 @@ impl ObjectRegistry {
             }
         }
         registry.validate()?;
+        for id in legacy_disks {
+            let disk = registry
+                .protoplanetary_disks
+                .get_mut(&id)
+                .expect("legacy disk exists");
+            let system = &registry.star_systems[&disk.system_id];
+            disk.birth_metallicity = registry.stars[&system.star_id]
+                .birth_composition
+                .metallicity();
+        }
         Ok(registry)
     }
 }

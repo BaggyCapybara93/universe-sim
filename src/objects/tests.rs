@@ -1624,6 +1624,115 @@ fn matter_inventory_accounts_for_star_formation_and_feedback_over_ten_billion_ye
 }
 
 #[test]
+fn disk_accretion_charges_bodies_and_dispersal_keeps_the_residual_in_inventory() {
+    let (mut objects, mut config) = feedback_fixture(0.1, 0.014);
+    set_test_gas(
+        &mut objects,
+        10.0,
+        crate::GasComposition::from_metallicity(0.014).unwrap(),
+    );
+    config.planets_per_system_min = 1;
+    config.planets_per_system_max = 1;
+    config.planet_mass_earth_min = 30.0;
+    config.planet_mass_earth_max = 30.0;
+    let time = |myr: u128| SimDuration::from_years(myr * 1_000_000).unwrap();
+    let before = objects.matter_inventory();
+    objects
+        .form_stars_between(
+            42,
+            config,
+            SimDuration::ZERO,
+            time(10),
+            SimDuration::from_years(1).unwrap(),
+        )
+        .unwrap();
+    let funded = objects.matter_inventory();
+    assert!(funded.protoplanetary_disk_solar_masses > 0.0);
+    let mut direct = objects.clone();
+    direct
+        .advance_planetary_formation_to(42, config, time(20))
+        .unwrap();
+    objects
+        .advance_planetary_formation_to(42, config, time(15))
+        .unwrap();
+    let accreted = objects.matter_inventory();
+    assert!(accreted.planet_solar_masses > 0.0);
+    assert!(accreted.moon_solar_masses > 0.0);
+    assert!(accreted.protoplanetary_disk_solar_masses > 0.0);
+    assert_eq!(accreted.dispersed_disk_solar_masses, 0.0);
+    let mut state = String::new();
+    objects.encode(&mut state);
+    let mut resumed = ObjectRegistry::decode(state.lines().skip(1)).unwrap();
+    resumed
+        .advance_planetary_formation_to(42, config, time(20))
+        .unwrap();
+    assert_eq!(direct, resumed);
+    let dispersed = resumed.matter_inventory();
+    assert_eq!(dispersed.protoplanetary_disk_solar_masses, 0.0);
+    assert_eq!(
+        dispersed.dispersed_disk_solar_masses,
+        accreted.protoplanetary_disk_solar_masses
+    );
+    for inventory in [funded, accreted, dispersed] {
+        assert!((inventory.tracked_solar_masses() - before.tracked_solar_masses()).abs() < 1e-12);
+        assert!(
+            (inventory.tracked_metal_proxy_solar_masses()
+                - before.tracked_metal_proxy_solar_masses())
+            .abs()
+                < 1e-12
+        );
+    }
+    resumed
+        .advance_planetary_formation_to(42, config, time(30))
+        .unwrap();
+    assert_eq!(resumed.matter_inventory(), dispersed);
+}
+
+#[test]
+fn a_disk_cannot_fund_a_planet_larger_than_its_balance() {
+    let (mut objects, mut config) = feedback_fixture(0.1, 0.014);
+    set_test_gas(
+        &mut objects,
+        10.0,
+        crate::GasComposition::from_metallicity(0.014).unwrap(),
+    );
+    config.planets_per_system_min = 1;
+    config.planets_per_system_max = 1;
+    config.planet_mass_earth_min = 2_000.0;
+    config.planet_mass_earth_max = 2_000.0;
+    let time = |myr: u128| SimDuration::from_years(myr * 1_000_000).unwrap();
+    objects
+        .form_stars_between(
+            42,
+            config,
+            SimDuration::ZERO,
+            time(10),
+            SimDuration::from_years(1).unwrap(),
+        )
+        .unwrap();
+    let before = objects.matter_inventory();
+    assert!(before.protoplanetary_disk_solar_masses > 0.0);
+    objects
+        .advance_planetary_formation_to(42, config, time(15))
+        .unwrap();
+    assert!(objects.planets.is_empty());
+    assert_eq!(objects.matter_inventory(), before);
+    config.planet_mass_earth_min = 30.0;
+    config.planet_mass_earth_max = 30.0;
+    objects
+        .advance_planetary_formation_to(42, config, time(16))
+        .unwrap();
+    assert!(objects.planets.is_empty());
+    objects
+        .advance_planetary_formation_to(42, config, time(20))
+        .unwrap();
+    assert_eq!(
+        objects.matter_inventory().dispersed_disk_solar_masses,
+        before.protoplanetary_disk_solar_masses
+    );
+}
+
+#[test]
 fn matter_inventory_reports_aggregate_populations_separately() {
     let mut config = GenerationConfig::DEFAULT;
     config.star_systems = 128;

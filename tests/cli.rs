@@ -326,6 +326,71 @@ fn stats_summarizes_all_materialized_regions_without_changing_state() {
 }
 
 #[test]
+fn stats_filters_disk_flows_to_an_inclusive_tick_window() {
+    let directory = TestDirectory::new();
+    let state = directory.path().join("disk-matter.state");
+    let state_text = state.to_str().unwrap();
+    let mut config = universe_sim::SimulationConfig::new(42, "1 kyr".parse().unwrap());
+    config.generation.star_systems = 8;
+    config.generation.star_mass_solar_min = 0.2;
+    config.generation.star_mass_solar_max = 1.0;
+    config.generation.planets_per_system_min = 1;
+    config.generation.planets_per_system_max = 1;
+    let mut universe = Universe::new(config).unwrap();
+    universe.advance_ticks(20_000).unwrap();
+    universe.save(&state).unwrap();
+    let checkpoint = fs::read(&state).unwrap();
+
+    let stats = run(&[
+        "stats",
+        "--state",
+        state_text,
+        "--from-tick",
+        "15000",
+        "--through-tick",
+        "15000",
+    ]);
+    assert!(stats.status.success(), "{}", text(&stats.stderr));
+    let output = text(&stats.stdout);
+    let window = universe.disk_matter_window(15_000, 15_000).unwrap();
+    assert!(window.transferred_to_planets_solar_masses > 0.0);
+    assert!(output.contains("ticks 15000..=15000"));
+    assert!(output.contains(&format!(
+        "Transferred to planets: {:.6e}",
+        window.transferred_to_planets_solar_masses
+    )));
+    assert!(output.contains(&format!(
+        "Closing disk mass: {:.6e}",
+        window.closing_solar_masses
+    )));
+    assert!(output.contains("Dispersed: 0.000000e0"));
+
+    let disk = universe
+        .objects()
+        .protoplanetary_disks()
+        .find(|disk| disk.mass_transferred_to_planets().kilograms() > 0.0)
+        .unwrap();
+    let inspection = run(&["inspect", "--state", state_text, &disk.id().to_string()]);
+    assert!(inspection.status.success(), "{}", text(&inspection.stderr));
+    assert!(text(&inspection.stdout).contains(&format!(
+        "Dispersed mass: {:.6e} solar masses",
+        disk.dispersed_mass().solar_masses()
+    )));
+    let invalid = run(&[
+        "stats",
+        "--state",
+        state_text,
+        "--from-tick",
+        "2",
+        "--through-tick",
+        "1",
+    ]);
+    assert!(!invalid.status.success());
+    assert!(text(&invalid.stderr).contains("--from-tick"));
+    assert_eq!(fs::read(&state).unwrap(), checkpoint);
+}
+
+#[test]
 fn detailed_mode_populates_every_galaxy_and_advances_the_saved_state() {
     let directory = TestDirectory::new();
     let state = directory.path().join("detailed.state");
@@ -516,6 +581,8 @@ fn filters_events_by_location_object_and_tick_range() {
     assert!(csv.contains("summary,"));
     assert!(csv.contains("star_systems"));
     assert!(csv.contains("tracked_solar_masses"));
+    assert!(csv.contains("disk_transferred_to_planets_solar_masses"));
+    assert!(csv.contains("dispersed_disk_solar_masses"));
 }
 
 #[cfg(feature = "gpu")]

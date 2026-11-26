@@ -13,8 +13,8 @@ use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use universe_sim::gpu::GpuKeplerBackend;
 use universe_sim::{
     AstroEvent, AstroEventKind, GalaxyEncounterKind, GalaxyId, GasComposition,
-    MAX_CONCURRENT_GALAXIES, MatterInventory, ObjectId, ObjectRef, ObjectRegistry, PlanetStatus,
-    RegionCoord, SimDuration, SimulationConfig, StellarStage, TickDuration, Universe,
+    MAX_CONCURRENT_GALAXIES, ObjectId, ObjectRef, ObjectRegistry, PlanetStatus, RegionCoord,
+    SimDuration, SimulationConfig, StellarStage, TickDuration, Universe,
 };
 
 #[derive(Debug, Parser)]
@@ -294,6 +294,14 @@ struct StatsArgs {
     /// Universe state to summarize.
     #[arg(long, value_name = "PATH")]
     state: PathBuf,
+
+    /// Include disk transfers at or after this universal tick.
+    #[arg(long, value_name = "TICK", default_value_t = 0)]
+    from_tick: u64,
+
+    /// Include disk transfers through this tick; defaults to the saved clock.
+    #[arg(long, value_name = "TICK")]
+    through_tick: Option<u64>,
 }
 
 #[derive(Debug, Args)]
@@ -998,22 +1006,10 @@ fn export_csv(args: ExportArgs, diagnostics: &Diagnostics) -> Result<(), CliErro
 
     if include_summary {
         let counts = universe.materialized_counts();
-        let mut matter = MatterInventory::default();
-        for (_, inventory) in universe.matter_inventories() {
-            matter.gas_solar_masses += inventory.gas_solar_masses;
-            matter.stellar_solar_masses += inventory.stellar_solar_masses;
-            matter.protoplanetary_disk_solar_masses += inventory.protoplanetary_disk_solar_masses;
-            matter.planet_solar_masses += inventory.planet_solar_masses;
-            matter.moon_solar_masses += inventory.moon_solar_masses;
-            matter.asteroid_solar_masses += inventory.asteroid_solar_masses;
-            matter.comet_solar_masses += inventory.comet_solar_masses;
-            matter.aggregate_solar_masses += inventory.aggregate_solar_masses;
-            matter.gas_metal_solar_masses += inventory.gas_metal_solar_masses;
-            matter.stellar_birth_metal_proxy_solar_masses +=
-                inventory.stellar_birth_metal_proxy_solar_masses;
-            matter.disk_birth_metal_proxy_solar_masses +=
-                inventory.disk_birth_metal_proxy_solar_masses;
-        }
+        let matter = universe.materialized_matter_inventory();
+        let disk = universe
+            .disk_matter_window(0, universe.clock().tick())
+            .expect("valid disk window");
         let known_regions = universe.galaxy_regions().count();
         let materialized_regions = universe
             .galaxy_regions()
@@ -1051,6 +1047,26 @@ fn export_csv(args: ExportArgs, diagnostics: &Diagnostics) -> Result<(), CliErro
                 matter.protoplanetary_disk_solar_masses.to_string(),
             ),
             (
+                "dispersed_disk_solar_masses",
+                matter.dispersed_disk_solar_masses.to_string(),
+            ),
+            (
+                "disk_funded_solar_masses",
+                disk.funded_solar_masses.to_string(),
+            ),
+            (
+                "disk_transferred_to_planets_solar_masses",
+                disk.transferred_to_planets_solar_masses.to_string(),
+            ),
+            (
+                "disk_transferred_to_moons_solar_masses",
+                disk.transferred_to_moons_solar_masses.to_string(),
+            ),
+            (
+                "disk_unrecorded_solar_masses",
+                disk.unrecorded_solar_masses.to_string(),
+            ),
+            (
                 "planet_solar_masses",
                 matter.planet_solar_masses.to_string(),
             ),
@@ -1079,6 +1095,10 @@ fn export_csv(args: ExportArgs, diagnostics: &Diagnostics) -> Result<(), CliErro
             (
                 "disk_birth_metal_proxy_solar_masses",
                 matter.disk_birth_metal_proxy_solar_masses.to_string(),
+            ),
+            (
+                "disk_products_metal_proxy_solar_masses",
+                matter.disk_products_metal_proxy_solar_masses.to_string(),
             ),
             (
                 "tracked_metal_proxy_solar_masses",
@@ -1141,6 +1161,15 @@ fn append_csv_row<const N: usize>(output: &mut String, fields: [String; N]) {
 fn show_stats(args: StatsArgs, diagnostics: &Diagnostics) -> Result<(), CliError> {
     let universe = Universe::load(&args.state)?;
     diagnostics.emit("state_loaded", &universe, Some(&args.state));
+    let saved_tick = universe.clock().tick();
+    let through = args.through_tick.unwrap_or(saved_tick);
+    let disk = universe
+        .disk_matter_window(args.from_tick, through)
+        .ok_or_else(|| {
+            CliError::message(
+                "--from-tick must be less than or equal to the end of the disk window",
+            )
+        })?;
     let counts = universe.materialized_counts();
     let mut known_regions = 0;
     let mut materialized_regions = 0;
@@ -1216,21 +1245,7 @@ fn show_stats(args: StatsArgs, diagnostics: &Diagnostics) -> Result<(), CliError
         .count();
     let mergers = universe.galaxy_encounters().len() - close_passages;
 
-    let mut matter = MatterInventory::default();
-    for (_, inventory) in universe.matter_inventories() {
-        matter.gas_solar_masses += inventory.gas_solar_masses;
-        matter.stellar_solar_masses += inventory.stellar_solar_masses;
-        matter.protoplanetary_disk_solar_masses += inventory.protoplanetary_disk_solar_masses;
-        matter.planet_solar_masses += inventory.planet_solar_masses;
-        matter.moon_solar_masses += inventory.moon_solar_masses;
-        matter.asteroid_solar_masses += inventory.asteroid_solar_masses;
-        matter.comet_solar_masses += inventory.comet_solar_masses;
-        matter.aggregate_solar_masses += inventory.aggregate_solar_masses;
-        matter.gas_metal_solar_masses += inventory.gas_metal_solar_masses;
-        matter.stellar_birth_metal_proxy_solar_masses +=
-            inventory.stellar_birth_metal_proxy_solar_masses;
-        matter.disk_birth_metal_proxy_solar_masses += inventory.disk_birth_metal_proxy_solar_masses;
-    }
+    let matter = universe.materialized_matter_inventory();
 
     println!("STATS {}", universe.id());
     println!(
@@ -1275,6 +1290,10 @@ fn show_stats(args: StatsArgs, diagnostics: &Diagnostics) -> Result<(), CliError
         "  Protoplanetary disks: {:.6e}",
         matter.protoplanetary_disk_solar_masses
     );
+    println!(
+        "  Dispersed disk material: {:.6e}",
+        matter.dispersed_disk_solar_masses
+    );
     println!("  Planets: {:.6e}", matter.planet_solar_masses);
     println!("  Moons: {:.6e}", matter.moon_solar_masses);
     println!(
@@ -1290,6 +1309,29 @@ fn show_stats(args: StatsArgs, diagnostics: &Diagnostics) -> Result<(), CliError
     println!(
         "  Tracked metal proxy: {:.6e}",
         matter.tracked_metal_proxy_solar_masses()
+    );
+    println!(
+        "DISK MATTER IN MATERIALIZED REGIONS (solar masses, ticks {}..={through})",
+        args.from_tick
+    );
+    println!("  Opening disk mass: {:.6e}", disk.opening_solar_masses);
+    println!(
+        "  Added to disk accounting: {:.6e}",
+        disk.funded_solar_masses
+    );
+    println!(
+        "  Transferred to planets: {:.6e}",
+        disk.transferred_to_planets_solar_masses
+    );
+    println!(
+        "  Transferred to moons: {:.6e}",
+        disk.transferred_to_moons_solar_masses
+    );
+    println!("  Dispersed: {:.6e}", disk.dispersed_solar_masses);
+    println!("  Closing disk mass: {:.6e}", disk.closing_solar_masses);
+    println!(
+        "  Disk mass with unrecorded history: {:.6e}",
+        disk.unrecorded_solar_masses
     );
     Ok(())
 }
@@ -1662,6 +1704,22 @@ fn print_object(object: ObjectRef<'_>, objects: &ObjectRegistry, universe: &Univ
             println!(
                 "  Remaining mass: {:.6} solar masses",
                 disk.remaining_mass().solar_masses()
+            );
+            println!(
+                "  Transferred to planets: {:.6e} solar masses",
+                disk.mass_transferred_to_planets().solar_masses()
+            );
+            println!(
+                "  Transferred to moons: {:.6e} solar masses",
+                disk.mass_transferred_to_moons().solar_masses()
+            );
+            println!(
+                "  Dispersed mass: {:.6e} solar masses",
+                disk.dispersed_mass().solar_masses()
+            );
+            println!(
+                "  Mass with unrecorded history: {:.6e} solar masses",
+                disk.unrecorded_mass().solar_masses()
             );
             println!("  Dissipates at: {}", disk.dissipates_at());
         }

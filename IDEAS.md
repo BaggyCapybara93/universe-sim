@@ -14,8 +14,10 @@ single universal simulation clock.
 - [x] Let newly formed stars inherit the composition of their local gas.
 - [x] Test stellar/gas mass conservation, formation mass accounting including
   disks, component conservation during mixing, and checkpoint-independent feedback.
-- Extend conservation accounting to planetary evolution and track total
-  nucleosynthetic metal production through formation, evolution, and death.
+- [x] Account for disk matter transferred to planets and moons, retained in
+  active disks, and moved to dispersed material.
+- Track planetary impact debris and total nucleosynthetic metal production
+  through formation, evolution, and death.
 
 ## Galactic structure and star formation
 
@@ -96,7 +98,7 @@ Implemented in the current deterministic planetary-system model:
   reference ranges. Continue validating the break normalization, supernova
   rates, remnant ratios, and metallicity distributions against observations.
 - [x] Add long-duration stellar/gas conservation and orbital-stability tests.
-- Close the remaining planetary, disk, and binary chemistry matter budgets.
+- Close the remaining planetary impact and binary chemistry matter budgets.
 - Profile large materialized regions before increasing safety limits.
 
 ## GPU backend

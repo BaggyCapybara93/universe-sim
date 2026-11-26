@@ -255,6 +255,7 @@ pub(super) fn generate_system(
             system_id,
             current_primary_mass,
             population.epoch_age,
+            formation_material.metallicity(),
             &mut system_rng,
         )?);
         protoplanetary_disk_ids.push(id);

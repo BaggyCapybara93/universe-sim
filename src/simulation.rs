@@ -17,7 +17,7 @@ use crate::events::{
 };
 use crate::galaxy::{GalaxyMotion, advance_encounters, encounter_id};
 use crate::id::{GalaxyId, UniverseId};
-use crate::matter::MatterInventory;
+use crate::matter::{DiskMatterWindow, MatterInventory};
 use crate::objects::{
     CentralBlackHole, GalaxyCatalogEntry, ObjectCounts, ObjectError, ObjectRegistry, PlanetImpact,
     PlanetImpactKind, StellarTransition,
@@ -27,8 +27,8 @@ use crate::rng::{derive_object_seed, derive_region_seed};
 use crate::time::{SimDuration, SimulationClock, TickDuration, TimeError};
 use crate::units::{Position, Velocity};
 
-pub const STATE_FORMAT_VERSION: u32 = 21;
-pub const SIMULATION_VERSION: u32 = 10;
+pub const STATE_FORMAT_VERSION: u32 = 22;
+pub const SIMULATION_VERSION: u32 = 11;
 pub const GENERATION_VERSION: u32 = 15;
 pub const RNG_VERSION: u32 = 1;
 pub const MAX_CONCURRENT_GALAXIES: usize = 4;
@@ -140,11 +140,52 @@ impl Universe {
     /// Inventories for materialized regions only; unloaded regions have no
     /// current detailed object graph to total.
     pub fn matter_inventories(&self) -> impl Iterator<Item = (GalaxyRegion, MatterInventory)> + '_ {
+        self.materialized_registries()
+            .map(|(region, objects)| (region, objects.matter_inventory()))
+    }
+
+    pub fn materialized_matter_inventory(&self) -> MatterInventory {
+        let mut inventory = MatterInventory::default();
+        for (_, region) in self.matter_inventories() {
+            inventory.accumulate(region);
+        }
+        inventory
+    }
+
+    /// Disk flows at or between the given ticks. The opening balance is from
+    /// the preceding tick, and the closing balance is capped at the saved clock.
+    pub fn disk_matter_window(
+        &self,
+        from_tick: u64,
+        through_tick: u64,
+    ) -> Option<DiskMatterWindow> {
+        if from_tick > through_tick {
+            return None;
+        }
+        let time_at = |tick: u64| {
+            self.clock
+                .tick_duration()
+                .duration()
+                .checked_mul(tick.min(self.clock.tick()))
+                .expect("requested tick is bounded by the saved clock")
+        };
+        let before = from_tick.checked_sub(1).map(time_at);
+        let end = time_at(through_tick);
+        let mut window = DiskMatterWindow::default();
+        for (_, registry) in self.materialized_registries() {
+            for disk in registry.protoplanetary_disks() {
+                window.record(disk, before, end);
+            }
+        }
+        Some(window)
+    }
+
+    fn materialized_registries(&self) -> impl Iterator<Item = (GalaxyRegion, &ObjectRegistry)> {
         let origin = GalaxyRegion::new(self.primary_galaxy_id(), RegionCoord::ORIGIN);
-        std::iter::once((origin, self.objects.matter_inventory())).chain(
+        std::iter::once((origin, &self.objects)).chain(
             self.regions
                 .iter()
-                .map(|(key, region)| (*key, region.objects().matter_inventory())),
+                .map(|(key, region)| (*key, region.objects())),
         )
     }
 
@@ -772,8 +813,10 @@ impl Universe {
         require_version(
             &fields,
             "simulation_version",
-            if state_format_version >= 21 {
+            if state_format_version >= 22 {
                 SIMULATION_VERSION
+            } else if state_format_version >= 21 {
+                10
             } else if state_format_version >= 20 {
                 9
             } else if state_format_version >= 19 {
@@ -977,6 +1020,9 @@ impl Universe {
         }
         if state_format_version < 20 {
             objects.refresh_planet_atmospheres(elapsed);
+        }
+        if state_format_version < 22 {
+            objects.start_legacy_disk_accounting(elapsed);
         }
         if !objects
             .galaxies()
@@ -1639,6 +1685,18 @@ fn validate_registry(
     elapsed: SimDuration,
     generation: GenerationConfig,
 ) -> Result<(), StateError> {
+    if objects.protoplanetary_disks().any(|disk| {
+        disk.accounting_started_at() > elapsed
+            || (disk.dispersed_mass().kilograms() > 0.0 && disk.dispersal_time() > elapsed)
+            || (disk.remaining_mass().kilograms() > 0.0 && disk.dispersal_time() <= elapsed)
+            || ((disk.mass_transferred_to_planets().kilograms() > 0.0
+                || disk.mass_transferred_to_moons().kilograms() > 0.0)
+                && disk.accretion_time().is_none_or(|at| at > elapsed))
+    }) {
+        return Err(StateError::Invalid(
+            "disk matter balance does not match the universal clock".to_owned(),
+        ));
+    }
     if objects.planets().any(|planet| {
         planet
             .rogue_trajectory()
@@ -1939,11 +1997,73 @@ mod tests {
         for planet in restored.objects().planets() {
             assert_eq!(planet.birth_atmosphere(), planet.atmosphere());
         }
-        assert!(restored.encode().contains("state_format_version=21"));
+        assert!(restored.encode().contains("state_format_version=22"));
     }
 
     fn test_config() -> SimulationConfig {
         SimulationConfig::new(918_273_645, "1 kyr".parse().unwrap())
+    }
+
+    #[test]
+    fn disk_matter_windows_balance_and_survive_checkpoint_replay() {
+        let mut config = SimulationConfig::new(42, "1 kyr".parse().unwrap());
+        config.generation.galaxies = 2;
+        config.generation.star_systems = 8;
+        config.generation.star_mass_solar_min = 0.2;
+        config.generation.star_mass_solar_max = 1.0;
+        config.generation.planets_per_system_min = 1;
+        config.generation.planets_per_system_max = 1;
+        let mut direct = Universe::new(config).unwrap();
+        direct.materialize_all_galaxy_origins().unwrap();
+        let before = direct.materialized_matter_inventory();
+        let mut staged = direct.clone();
+        direct.advance_ticks(20_000).unwrap();
+        staged.advance_ticks(16_000).unwrap();
+        let mut restored = Universe::decode(&staged.encode()).unwrap();
+        restored.advance_ticks(4_000).unwrap();
+        let close = direct.materialized_matter_inventory();
+        assert!((close.tracked_solar_masses() - before.tracked_solar_masses()).abs() < 1e-12);
+
+        for (from, through) in [
+            (0, 20_000),
+            (10_000, 10_000),
+            (15_000, 15_000),
+            (20_000, 20_000),
+        ] {
+            let window = direct.disk_matter_window(from, through).unwrap();
+            assert_eq!(Some(window), restored.disk_matter_window(from, through));
+            let residual = window.opening_solar_masses + window.funded_solar_masses
+                - window.transferred_to_planets_solar_masses
+                - window.transferred_to_moons_solar_masses
+                - window.dispersed_solar_masses
+                - window.closing_solar_masses;
+            assert!(residual.abs() < 1e-12);
+        }
+        let at_accretion = direct.disk_matter_window(15_000, 15_000).unwrap();
+        assert!(at_accretion.transferred_to_planets_solar_masses > 0.0);
+        assert_eq!(at_accretion.dispersed_solar_masses, 0.0);
+        let at_dispersal = direct.disk_matter_window(20_000, 20_000).unwrap();
+        assert!(at_dispersal.dispersed_solar_masses > 0.0);
+        assert_eq!(at_dispersal.transferred_to_planets_solar_masses, 0.0);
+
+        let mut legacy = Universe::decode(&version_twenty_one_fixture(&staged)).unwrap();
+        let legacy_disk = legacy
+            .objects()
+            .protoplanetary_disks()
+            .find(|disk| {
+                disk.formed_at() > SimDuration::ZERO && disk.remaining_mass().kilograms() > 0.0
+            })
+            .unwrap();
+        assert_eq!(
+            legacy_disk.accounting_started_at(),
+            legacy.clock().elapsed()
+        );
+        assert!(legacy_disk.unrecorded_mass().kilograms() > 0.0);
+        assert_eq!(legacy_disk.mass_transferred_to_planets().kilograms(), 0.0);
+        let (disk_id, remaining) = (legacy_disk.id(), legacy_disk.remaining_mass());
+        legacy.advance_ticks(4_000).unwrap();
+        let disk = legacy.objects().protoplanetary_disk(disk_id).unwrap();
+        assert_eq!(disk.dispersed_mass(), remaining);
     }
 
     #[test]
@@ -2058,9 +2178,24 @@ mod tests {
         assert!(planet.rogue_trajectory().is_none());
     }
 
-    fn version_twenty_fixture(universe: &Universe) -> String {
+    fn version_twenty_one_fixture(universe: &Universe) -> String {
         universe
             .encode()
+            .lines()
+            .map(|line| match line {
+                "state_format_version=22" => "state_format_version=21".to_owned(),
+                "simulation_version=11" => "simulation_version=10".to_owned(),
+                _ if line.starts_with("Q|") => {
+                    line.split('|').take(9).collect::<Vec<_>>().join("|")
+                }
+                _ => line.to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn version_twenty_fixture(universe: &Universe) -> String {
+        version_twenty_one_fixture(universe)
             .lines()
             .map(|line| match line {
                 "state_format_version=21" => "state_format_version=20".to_owned(),
@@ -2151,7 +2286,7 @@ mod tests {
                 .position(),
             expected
         );
-        assert!(restored.encode().contains("state_format_version=21"));
+        assert!(restored.encode().contains("state_format_version=22"));
     }
 
     #[test]
@@ -2183,7 +2318,7 @@ mod tests {
             restored.objects().star(star.id()).unwrap().luminosity(),
             star.luminosity()
         );
-        assert!(restored.encode().contains("state_format_version=21"));
+        assert!(restored.encode().contains("state_format_version=22"));
     }
 
     #[test]
@@ -2852,9 +2987,9 @@ mod tests {
                 migrated.push(line.split('|').take(12).collect::<Vec<_>>().join("|"));
             } else {
                 migrated.push(
-                    line.replace("state_format_version=21", "state_format_version=2")
+                    line.replace("state_format_version=22", "state_format_version=2")
                         .replace("generation_version=15", "generation_version=1")
-                        .replace("simulation_version=10", "simulation_version=1"),
+                        .replace("simulation_version=11", "simulation_version=1"),
                 );
             }
         }
@@ -2896,7 +3031,7 @@ mod tests {
             .join("\n");
         let decoded = Universe::decode(&encoded).unwrap();
         let upgraded = decoded.encode();
-        assert!(upgraded.contains("state_format_version=21"));
+        assert!(upgraded.contains("state_format_version=22"));
         assert!(upgraded.contains("generation_version=15"));
         assert_eq!(decoded.objects().gas_composition(), Default::default());
     }

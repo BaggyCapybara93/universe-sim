@@ -11,6 +11,8 @@ pub const WATTS_PER_SOLAR_LUMINOSITY: f64 = 3.828e26;
 pub struct Mass(f64);
 
 impl Mass {
+    pub(crate) const ZERO: Self = Self(0.0);
+
     pub fn from_kilograms(value: f64) -> Result<Self, UnitError> {
         validate_nonnegative_finite("mass", value).map(Self)
     }

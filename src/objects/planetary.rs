@@ -573,6 +573,7 @@ pub(super) fn generate_protoplanetary_disk(
     system_id: StarSystemId,
     star_mass: Mass,
     star_age: SimDuration,
+    birth_metallicity: f64,
     rng: &mut StableRng,
 ) -> Result<ProtoplanetaryDisk, ObjectError> {
     let inner_radius = Length::from_astronomical_units(super::random_range(rng, 0.05, 0.2))?;
@@ -582,19 +583,21 @@ pub(super) fn generate_protoplanetary_disk(
     )?;
     let dissipates_at =
         SimDuration::from_years(10_000_000).map_err(|error| ObjectError(error.to_string()))?;
+    let active = star_age < dissipates_at;
     Ok(ProtoplanetaryDisk {
         id,
         system_id,
         inner_radius,
         outer_radius,
         initial_mass,
-        remaining_mass: if star_age < dissipates_at {
-            initial_mass
-        } else {
-            Mass::from_kilograms(0.0)?
-        },
+        remaining_mass: if active { initial_mass } else { Mass::ZERO },
         formed_at: SimDuration::ZERO,
         dissipates_at,
+        accounting_started_at: SimDuration::ZERO,
+        unrecorded_mass: if active { Mass::ZERO } else { initial_mass },
+        accreted: None,
+        dispersed_mass: Mass::ZERO,
+        birth_metallicity,
     })
 }
 

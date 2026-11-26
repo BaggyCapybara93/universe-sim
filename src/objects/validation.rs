@@ -515,6 +515,25 @@ impl ObjectRegistry {
             {
                 return Err(ObjectError(format!("{disk_id} has invalid disk state")));
             }
+            let initial = disk.initial_mass.kilograms();
+            let accounted = disk.remaining_mass.kilograms()
+                + disk.unrecorded_mass.kilograms()
+                + disk.dispersed_mass.kilograms()
+                + disk.mass_transferred_to_planets().kilograms()
+                + disk.mass_transferred_to_moons().kilograms();
+            if (initial - accounted).abs() > initial * 1e-12
+                || disk.accounting_started_at < disk.formed_at
+                || !(0.0..=1.0).contains(&disk.birth_metallicity)
+                || (disk.dispersed_mass.kilograms() > 0.0 && disk.remaining_mass.kilograms() > 0.0)
+                || (disk.accreted.is_some()
+                    && disk
+                        .accretion_time()
+                        .is_none_or(|at| at >= disk.dispersal_time()))
+            {
+                return Err(ObjectError(format!(
+                    "{disk_id} has an inconsistent disk matter balance"
+                )));
+            }
         }
         Ok(())
     }
