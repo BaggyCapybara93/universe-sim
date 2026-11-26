@@ -2,9 +2,9 @@
 
 - Added the optional `gpu` feature with a `wgpu` compute kernel for batches of
   independent local-frame Kepler orbits and a CPU `f32` batch fallback. WGSL
-  syntax/validation and CPU batch equivalence pass. This environment has no
-  compatible GPU adapter, so device execution and numerical GPU comparison
-  could not be verified here; the kernel is not connected to simulation state.
+  syntax/validation and CPU batch equivalence pass. The current environment has
+  no compatible GPU adapter, so device execution and numerical GPU comparison
+  could not be verified here.
 - Added a reusable backend that holds its device and pipeline, plus a release
   benchmark example covering 256 through 65,536 requests, transfers, readback,
   and CPU/GPU error comparison. The benchmark cannot run here without an adapter.
@@ -17,6 +17,21 @@
 - Retained the selected adapter's details on the reusable backend for
   diagnostics and benchmark attribution. GPU-feature tests and all-feature
   Clippy pass after this change.
+- Connected the reusable backend to universe advancement and the CLI. Run with
+  the following command; independent non-integrated planet Kepler batches use
+  the GPU while unsupported orbit classes stay on CPU:
+
+  ```console
+  cargo run --release --features gpu -- simulate --state universe.state \
+    --ticks 10000 --backend wgpu
+  ```
+
+  Checkpoints retain the SI `f64` format.
+  CLI integration coverage verifies either a successful advance on adapter
+  hosts or a clean initialization error without checkpoint modification.
+  Default tests pass (97 library, 15 CLI unit, 9 integration); GPU-feature tests
+  pass (99 library, 16 CLI unit, 10 integration). Full hardware execution and
+  numerical equivalence remain unverified because no adapter is available.
 - Added a normalized CPU `f32` leapfrog stepper for local N-body systems. Its
   two-body stability check runs 1,000 years at 128 steps per year; energy,
   angular momentum, and orbital radius remain within documented bounds.

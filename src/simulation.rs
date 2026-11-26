@@ -377,6 +377,30 @@ impl Universe {
         ticks: u64,
         max_concurrent_galaxies: NonZeroUsize,
     ) -> Result<(), SimulationAdvanceError> {
+        #[cfg(feature = "gpu")]
+        return self.advance_ticks_bounded_impl(ticks, max_concurrent_galaxies, None);
+        #[cfg(not(feature = "gpu"))]
+        self.advance_ticks_bounded_impl(ticks, max_concurrent_galaxies)
+    }
+
+    /// Advances using `wgpu` for independent, non-integrated planet orbits.
+    /// Other orbit classes continue to use the CPU implementation.
+    #[cfg(feature = "gpu")]
+    pub fn advance_ticks_bounded_with_gpu(
+        &mut self,
+        ticks: u64,
+        max_concurrent_galaxies: NonZeroUsize,
+        backend: &crate::gpu::GpuKeplerBackend,
+    ) -> Result<(), SimulationAdvanceError> {
+        self.advance_ticks_bounded_impl(ticks, max_concurrent_galaxies, Some(backend))
+    }
+
+    fn advance_ticks_bounded_impl(
+        &mut self,
+        ticks: u64,
+        max_concurrent_galaxies: NonZeroUsize,
+        #[cfg(feature = "gpu")] gpu_backend: Option<&crate::gpu::GpuKeplerBackend>,
+    ) -> Result<(), SimulationAdvanceError> {
         let mut next_clock = self.clock;
         next_clock
             .advance_by(ticks)
@@ -416,6 +440,17 @@ impl Universe {
                 next_clock.elapsed(),
             )
             .map_err(SimulationAdvanceError::Objects)?;
+        #[cfg(feature = "gpu")]
+        if let Some(backend) = gpu_backend {
+            self.objects
+                .advance_orbits_to_gpu(next_clock.elapsed(), backend)
+                .map_err(SimulationAdvanceError::Objects)?;
+        } else {
+            self.objects
+                .advance_orbits_to(next_clock.elapsed())
+                .map_err(SimulationAdvanceError::Objects)?;
+        }
+        #[cfg(not(feature = "gpu"))]
         self.objects
             .advance_orbits_to(next_clock.elapsed())
             .map_err(SimulationAdvanceError::Objects)?;
@@ -446,6 +481,19 @@ impl Universe {
                 .objects_mut()
                 .advance_planetary_formation_to(region_seed, generation, next_clock.elapsed())
                 .map_err(SimulationAdvanceError::Objects)?;
+            #[cfg(feature = "gpu")]
+            if let Some(backend) = gpu_backend {
+                region
+                    .objects_mut()
+                    .advance_orbits_to_gpu(next_clock.elapsed(), backend)
+                    .map_err(SimulationAdvanceError::Objects)?;
+            } else {
+                region
+                    .objects_mut()
+                    .advance_orbits_to(next_clock.elapsed())
+                    .map_err(SimulationAdvanceError::Objects)?;
+            }
+            #[cfg(not(feature = "gpu"))]
             region
                 .objects_mut()
                 .advance_orbits_to(next_clock.elapsed())

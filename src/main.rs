@@ -9,10 +9,12 @@ use std::thread;
 use std::time::Duration;
 
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
+#[cfg(feature = "gpu")]
+use universe_sim::gpu::GpuKeplerBackend;
 use universe_sim::{
-    AstroEventKind, GalaxyEncounterKind, GalaxyId, GasComposition, MAX_CONCURRENT_GALAXIES,
-    MatterInventory, ObjectId, ObjectRef, ObjectRegistry, PlanetStatus, RegionCoord, SimDuration,
-    SimulationConfig, StellarStage, TickDuration, Universe,
+    AstroEvent, AstroEventKind, GalaxyEncounterKind, GalaxyId, GasComposition,
+    MAX_CONCURRENT_GALAXIES, MatterInventory, ObjectId, ObjectRef, ObjectRegistry, PlanetStatus,
+    RegionCoord, SimDuration, SimulationConfig, StellarStage, TickDuration, Universe,
 };
 
 #[derive(Debug, Parser)]
@@ -135,6 +137,19 @@ struct SimulateArgs {
         value_parser = parse_galaxies_at_once
     )]
     galaxies_at_once: NonZeroUsize,
+
+    /// Compute stable-planet orbit batches with the optional wgpu backend.
+    #[cfg(feature = "gpu")]
+    #[arg(long, value_enum, default_value_t = ComputeBackend::Cpu)]
+    backend: ComputeBackend,
+}
+
+#[cfg(feature = "gpu")]
+#[derive(Debug, Clone, Copy, ValueEnum, Default, PartialEq, Eq)]
+enum ComputeBackend {
+    #[default]
+    Cpu,
+    Wgpu,
 }
 
 #[derive(Debug, Args)]
@@ -404,6 +419,19 @@ fn new_universe(args: NewArgs, diagnostics: &Diagnostics) -> Result<(), CliError
 }
 
 fn simulate(args: SimulateArgs, diagnostics: &Diagnostics) -> Result<(), CliError> {
+    #[cfg(feature = "gpu")]
+    let gpu_backend = if args.backend == ComputeBackend::Wgpu {
+        let backend =
+            GpuKeplerBackend::new().map_err(|error| CliError::message(error.to_string()))?;
+        let adapter = backend.adapter_info();
+        println!(
+            "Using wgpu adapter: {} ({:?})",
+            adapter.name, adapter.backend
+        );
+        Some(backend)
+    } else {
+        None
+    };
     let output = args.output.unwrap_or_else(|| args.state.clone());
     let mut universe = Universe::load(&args.state)?;
     diagnostics.emit("state_loaded", &universe, Some(&args.state));
@@ -419,9 +447,13 @@ fn simulate(args: SimulateArgs, diagnostics: &Diagnostics) -> Result<(), CliErro
         }
         loop {
             let first_new_encounter = universe.galaxy_encounters().len();
-            let new_events = universe
-                .advance_ticks_with_events_bounded(batch_size, args.galaxies_at_once)?
-                .to_vec();
+            let new_events = advance_for_cli(
+                &mut universe,
+                batch_size,
+                args.galaxies_at_once,
+                #[cfg(feature = "gpu")]
+                gpu_backend.as_ref(),
+            )?;
             let new_encounters = universe.galaxy_encounters()[first_new_encounter..].to_vec();
             diagnostics.emit("simulation_advanced", &universe, None);
             universe.save(&output)?;
@@ -459,7 +491,13 @@ fn simulate(args: SimulateArgs, diagnostics: &Diagnostics) -> Result<(), CliErro
     let mut remaining = ticks;
     while remaining > 0 {
         let batch = remaining.min(batch_size);
-        universe.advance_ticks_bounded(batch, args.galaxies_at_once)?;
+        let _ = advance_for_cli(
+            &mut universe,
+            batch,
+            args.galaxies_at_once,
+            #[cfg(feature = "gpu")]
+            gpu_backend.as_ref(),
+        )?;
         remaining -= batch;
         diagnostics.emit("simulation_advanced", &universe, None);
         universe.save(&output)?;
@@ -491,6 +529,24 @@ fn simulate(args: SimulateArgs, diagnostics: &Diagnostics) -> Result<(), CliErro
         println!("  State: {}", output.display());
     }
     Ok(())
+}
+
+fn advance_for_cli(
+    universe: &mut Universe,
+    ticks: u64,
+    galaxies_at_once: NonZeroUsize,
+    #[cfg(feature = "gpu")] gpu_backend: Option<&GpuKeplerBackend>,
+) -> Result<Vec<AstroEvent>, CliError> {
+    let first_new_event = universe.events().len();
+    #[cfg(feature = "gpu")]
+    if let Some(backend) = gpu_backend {
+        universe.advance_ticks_bounded_with_gpu(ticks, galaxies_at_once, backend)?;
+    } else {
+        universe.advance_ticks_bounded(ticks, galaxies_at_once)?;
+    }
+    #[cfg(not(feature = "gpu"))]
+    universe.advance_ticks_bounded(ticks, galaxies_at_once)?;
+    Ok(universe.events()[first_new_event..].to_vec())
 }
 
 fn events_since(universe: &Universe, starting_tick: u64) -> Vec<&universe_sim::AstroEvent> {
@@ -1720,6 +1776,26 @@ mod tests {
         assert!(matches!(args.object, Some(ObjectId::Star(id)) if id.value() == 12));
         assert_eq!(args.from_tick, Some(100));
         assert_eq!(args.through_tick, Some(200));
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn parses_wgpu_simulation_backend() {
+        let cli = Cli::try_parse_from([
+            "universe-sim",
+            "simulate",
+            "--state",
+            "universe.state",
+            "--ticks",
+            "1",
+            "--backend",
+            "wgpu",
+        ])
+        .unwrap();
+        let CliCommand::Simulate(args) = cli.command else {
+            panic!("expected simulate command");
+        };
+        assert_eq!(args.backend, ComputeBackend::Wgpu);
     }
 
     #[test]

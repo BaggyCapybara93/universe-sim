@@ -609,6 +609,26 @@ impl ObjectRegistry {
     }
 
     pub(crate) fn advance_orbits_to(&mut self, elapsed: SimDuration) -> Result<(), ObjectError> {
+        #[cfg(feature = "gpu")]
+        return self.advance_orbits_to_impl(elapsed, None);
+        #[cfg(not(feature = "gpu"))]
+        self.advance_orbits_to_impl(elapsed)
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn advance_orbits_to_gpu(
+        &mut self,
+        elapsed: SimDuration,
+        backend: &crate::gpu::GpuKeplerBackend,
+    ) -> Result<(), ObjectError> {
+        self.advance_orbits_to_impl(elapsed, Some(backend))
+    }
+
+    fn advance_orbits_to_impl(
+        &mut self,
+        elapsed: SimDuration,
+        #[cfg(feature = "gpu")] gpu_backend: Option<&crate::gpu::GpuKeplerBackend>,
+    ) -> Result<(), ObjectError> {
         self.evolve_cluster_positions_to(elapsed)?;
         self.evolve_planetary_systems(elapsed)?;
         let system_ids: Vec<_> = self.star_systems.keys().copied().collect();
@@ -701,12 +721,45 @@ impl ObjectRegistry {
             )?;
             Ok((planet.id, position, velocity))
         };
-        let updates: Result<Vec<_>, ObjectError> =
+        let updates: Result<Vec<_>, ObjectError> = {
+            #[cfg(feature = "gpu")]
+            if let Some(backend) = gpu_backend {
+                let requests: Vec<_> = planets
+                    .iter()
+                    .map(|planet| {
+                        (
+                            planet.orbital_elements,
+                            self.stars[&planet.star_id].current_mass,
+                            elapsed,
+                        )
+                    })
+                    .collect();
+                let states = backend
+                    .propagate_batch(&requests)
+                    .map_err(|error| ObjectError(error.to_string()))?;
+                planets
+                    .iter()
+                    .zip(states)
+                    .map(|(planet, state)| {
+                        let system = &self.star_systems[&planet.system_id];
+                        let (position, velocity) = state
+                            .translated_to_si(system.position, system.velocity)
+                            .map_err(|error| ObjectError(error.to_string()))?;
+                        Ok((planet.id, position, velocity))
+                    })
+                    .collect()
+            } else if planets.len() >= super::PARALLEL_BODY_THRESHOLD {
+                planets.par_iter().map(propagate).collect()
+            } else {
+                planets.iter().map(propagate).collect()
+            }
+            #[cfg(not(feature = "gpu"))]
             if planets.len() >= super::PARALLEL_BODY_THRESHOLD {
                 planets.par_iter().map(propagate).collect()
             } else {
                 planets.iter().map(propagate).collect()
-            };
+            }
+        };
         for (planet_id, position, velocity) in updates? {
             let planet = self
                 .planets

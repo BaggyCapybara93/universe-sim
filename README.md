@@ -519,6 +519,19 @@ CPU and GPU batches, including input preparation and transfers, with:
 cargo run --release --features gpu --example gpu_benchmark
 ```
 
-GPU execution requires a compatible adapter, and this backend is not yet
-connected to authoritative universe advancement or benchmarked against full
-universe workloads.
+To run the universe simulation with this backend, build with the optional
+feature and pass `--backend wgpu`:
+
+```console
+cargo run --release --features gpu -- simulate \
+  --state universe.state --ticks 10000 --backend wgpu
+```
+
+The default backend remains `cpu`. The GPU path batches independent,
+non-integrated planet Kepler orbits through `wgpu`; binary companions, moons, small bodies,
+interactions, and other orbit classes still use the CPU. Simulation state and
+checkpoints remain in the existing SI `f64` format. A compatible GPU adapter is
+required. If adapter initialization fails, the command reports the error
+without advancing or overwriting the checkpoint. Validate this path on a
+machine with an adapter and compare full workloads with the CPU before relying
+on GPU numerical or performance characteristics.

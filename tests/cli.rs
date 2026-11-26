@@ -481,6 +481,46 @@ fn filters_events_by_location_object_and_tick_range() {
     assert!(csv.contains("tracked_solar_masses"));
 }
 
+#[cfg(feature = "gpu")]
+#[test]
+fn wgpu_simulation_uses_an_adapter_or_leaves_the_checkpoint_untouched() {
+    let directory = TestDirectory::new();
+    let state = directory.path().join("universe.state");
+    let state_text = state.to_str().unwrap();
+    let created = run(&[
+        "new",
+        "--seed",
+        "42",
+        "--star-systems",
+        "8",
+        "--output",
+        state_text,
+    ]);
+    assert!(created.status.success(), "{}", text(&created.stderr));
+    let before = fs::read(&state).unwrap();
+
+    let simulated = run(&[
+        "simulate",
+        "--state",
+        state_text,
+        "--ticks",
+        "1",
+        "--backend",
+        "wgpu",
+    ]);
+    if simulated.status.success() {
+        let checkpoint = fs::read_to_string(&state).unwrap();
+        assert!(checkpoint.lines().any(|line| line == "tick=1"));
+    } else {
+        assert!(
+            text(&simulated.stderr).contains("no compatible GPU adapter is available"),
+            "{}",
+            text(&simulated.stderr)
+        );
+        assert_eq!(fs::read(&state).unwrap(), before);
+    }
+}
+
 #[test]
 fn rejects_corrupted_or_incompatible_state_through_the_cli() {
     let directory = TestDirectory::new();

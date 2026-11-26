@@ -198,6 +198,32 @@ pub struct LocalF32OrbitState {
     pub velocity_au_per_year: [f32; 3],
 }
 
+impl LocalF32OrbitState {
+    /// Converts host-relative `f32` coordinates into the existing global SI state.
+    pub fn translated_to_si(
+        self,
+        origin: Position,
+        origin_velocity: Velocity,
+    ) -> Result<(Position, Velocity), OrbitalError> {
+        let [ox, oy, oz] = origin.meters();
+        let [ovx, ovy, ovz] = origin_velocity.meters_per_second();
+        let au = crate::units::METERS_PER_ASTRONOMICAL_UNIT;
+        let seconds_per_year = crate::time::SECONDS_PER_YEAR as f64;
+        Ok((
+            Position::from_meters(
+                ox + f64::from(self.position_au[0]) * au,
+                oy + f64::from(self.position_au[1]) * au,
+                oz + f64::from(self.position_au[2]) * au,
+            )?,
+            Velocity::from_meters_per_second(
+                ovx + f64::from(self.velocity_au_per_year[0]) * au / seconds_per_year,
+                ovy + f64::from(self.velocity_au_per_year[1]) * au / seconds_per_year,
+                ovz + f64::from(self.velocity_au_per_year[2]) * au / seconds_per_year,
+            )?,
+        ))
+    }
+}
+
 pub(crate) fn prepare_kepler_f32_parameters(
     elements: OrbitalElements,
     primary_mass: Mass,
