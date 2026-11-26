@@ -128,6 +128,21 @@ and matter inventory:
 cargo run -- stats --state universe.state
 ```
 
+Export event and galaxy encounter history together with a machine-readable
+snapshot of materialized object counts and matter totals:
+
+```console
+cargo run -- export --state universe.state --output universe.csv
+cargo run -- export --state universe.state --output events.csv \
+  --dataset history --from-tick 1000 --through-tick 5000
+cargo run -- export --state universe.state --output summary.csv --dataset summary
+```
+
+CSV history ranges are inclusive. The summary describes materialized regions at
+the saved clock; it does not reconstruct unloaded populations. Aggregate
+small-body masses are separate from tracked matter because they can overlap
+sampled individual bodies.
+
 Current population and matter totals cover materialized regions only. Recorded
 history includes events retained from unloaded regions. The tracked matter total
 excludes aggregate small-body populations because they may overlap sampled

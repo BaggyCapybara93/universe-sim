@@ -1,5 +1,14 @@
 # Progress
 
+- Added `export` CSV output for selected history records and materialized
+  population/matter summaries. Inclusive tick filters apply to events and
+  encounters; CSV field escaping and input/output path protection are covered.
+- Confirmed the existing stats command and cloud-to-planet ancestry against the
+  implementation and checked them off in the roadmap. Event causal links remain
+  unfinished.
+- Validation for CSV export: all 94 library tests, 15 CLI unit tests, 9 CLI
+  integration tests, and Clippy with warnings denied passed using the offline
+  Cargo cache in `/tmp`.
 - Added galaxy, region, event-kind, object, and inclusive tick-range filters to
   the `events` command. Object matching covers event stars, related companions,
   and impacted planets; CLI parsing and combined-filter behavior pass tests.

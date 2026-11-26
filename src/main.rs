@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
 
-use clap::{ArgAction, Args, Parser, Subcommand};
+use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use universe_sim::{
     AstroEventKind, GalaxyEncounterKind, GalaxyId, GasComposition, MAX_CONCURRENT_GALAXIES,
     MatterInventory, ObjectId, ObjectRef, ObjectRegistry, PlanetStatus, RegionCoord, SimDuration,
@@ -57,6 +57,8 @@ enum CliCommand {
     Encounters(EncountersArgs),
     /// Summarize materialized populations, recorded events, and matter.
     Stats(StatsArgs),
+    /// Export recorded history and materialized summary data as CSV.
+    Export(ExportArgs),
 }
 
 #[derive(Debug, Args)]
@@ -263,6 +265,36 @@ struct StatsArgs {
     state: PathBuf,
 }
 
+#[derive(Debug, Args)]
+struct ExportArgs {
+    /// Universe state to export.
+    #[arg(long, value_name = "PATH")]
+    state: PathBuf,
+
+    /// Destination CSV file.
+    #[arg(long, value_name = "PATH")]
+    output: PathBuf,
+
+    /// Select history records, population summary, or both.
+    #[arg(long, value_enum, default_value_t = ExportDataset::All)]
+    dataset: ExportDataset,
+
+    /// Include history records at or after this universal tick.
+    #[arg(long, value_name = "TICK")]
+    from_tick: Option<u64>,
+
+    /// Include history records at or before this universal tick.
+    #[arg(long, value_name = "TICK")]
+    through_tick: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
+enum ExportDataset {
+    All,
+    History,
+    Summary,
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     if let Some(threads) = cli.threads
@@ -296,6 +328,7 @@ fn run(command: CliCommand, diagnostics: &Diagnostics) -> Result<(), CliError> {
         CliCommand::Events(args) => list_events(args, diagnostics),
         CliCommand::Encounters(args) => list_encounters(args, diagnostics),
         CliCommand::Stats(args) => show_stats(args, diagnostics),
+        CliCommand::Export(args) => export_csv(args, diagnostics),
     }
 }
 
@@ -757,6 +790,242 @@ fn list_encounters(args: EncountersArgs, diagnostics: &Diagnostics) -> Result<()
         print_encounter(*encounter, "  ");
     }
     Ok(())
+}
+
+fn export_csv(args: ExportArgs, diagnostics: &Diagnostics) -> Result<(), CliError> {
+    if args.state == args.output {
+        return Err(CliError::message(
+            "--output must not refer to the input --state file",
+        ));
+    }
+    if let (Some(from), Some(through)) = (args.from_tick, args.through_tick)
+        && from > through
+    {
+        return Err(CliError::message(
+            "--from-tick must be less than or equal to --through-tick",
+        ));
+    }
+    let universe = Universe::load(&args.state)?;
+    diagnostics.emit("state_loaded", &universe, Some(&args.state));
+    let include_history = matches!(args.dataset, ExportDataset::All | ExportDataset::History);
+    let include_summary = matches!(args.dataset, ExportDataset::All | ExportDataset::Summary);
+    let mut csv = String::from(
+        "record,id,tick,galaxy_id,region,kind,object_id,related_object_id,from,to,detail,key,value\n",
+    );
+
+    if include_history {
+        for event in universe.events().iter().filter(|event| {
+            args.from_tick.is_none_or(|tick| event.tick() >= tick)
+                && args.through_tick.is_none_or(|tick| event.tick() <= tick)
+        }) {
+            append_csv_row(
+                &mut csv,
+                [
+                    "event".to_owned(),
+                    event.id().to_string(),
+                    event.tick().to_string(),
+                    event.galaxy_id().to_string(),
+                    event.region().to_string(),
+                    event.kind().to_string(),
+                    event.star_id().to_string(),
+                    event
+                        .related_star_id()
+                        .map_or_else(String::new, |id| id.to_string()),
+                    event.from().to_string(),
+                    event.to().to_string(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ],
+            );
+            for impact in event.impacts() {
+                append_csv_row(
+                    &mut csv,
+                    [
+                        "impact".to_owned(),
+                        event.id().to_string(),
+                        event.tick().to_string(),
+                        event.galaxy_id().to_string(),
+                        event.region().to_string(),
+                        event.kind().to_string(),
+                        event.star_id().to_string(),
+                        impact.planet_id.to_string(),
+                        String::new(),
+                        String::new(),
+                        impact.kind.to_string(),
+                        String::new(),
+                        String::new(),
+                    ],
+                );
+            }
+        }
+        for encounter in universe.galaxy_encounters().iter().filter(|encounter| {
+            args.from_tick.is_none_or(|tick| encounter.tick() >= tick)
+                && args
+                    .through_tick
+                    .is_none_or(|tick| encounter.tick() <= tick)
+        }) {
+            append_csv_row(
+                &mut csv,
+                [
+                    "encounter".to_owned(),
+                    format!("GE-{}", encounter.id()),
+                    encounter.tick().to_string(),
+                    encounter.first().to_string(),
+                    String::new(),
+                    encounter.kind().to_string(),
+                    encounter.first().to_string(),
+                    encounter.second().to_string(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ],
+            );
+        }
+    }
+
+    if include_summary {
+        let counts = universe.materialized_counts();
+        let mut matter = MatterInventory::default();
+        for (_, inventory) in universe.matter_inventories() {
+            matter.gas_solar_masses += inventory.gas_solar_masses;
+            matter.stellar_solar_masses += inventory.stellar_solar_masses;
+            matter.protoplanetary_disk_solar_masses += inventory.protoplanetary_disk_solar_masses;
+            matter.planet_solar_masses += inventory.planet_solar_masses;
+            matter.moon_solar_masses += inventory.moon_solar_masses;
+            matter.asteroid_solar_masses += inventory.asteroid_solar_masses;
+            matter.comet_solar_masses += inventory.comet_solar_masses;
+            matter.aggregate_solar_masses += inventory.aggregate_solar_masses;
+            matter.gas_metal_solar_masses += inventory.gas_metal_solar_masses;
+            matter.stellar_birth_metal_proxy_solar_masses +=
+                inventory.stellar_birth_metal_proxy_solar_masses;
+            matter.disk_birth_metal_proxy_solar_masses +=
+                inventory.disk_birth_metal_proxy_solar_masses;
+        }
+        let known_regions = universe.galaxy_regions().count();
+        let materialized_regions = universe
+            .galaxy_regions()
+            .filter(|(_, _, materialized)| *materialized)
+            .count();
+        let summaries = [
+            ("tick", universe.clock().tick().to_string()),
+            ("elapsed", universe.clock().elapsed().to_string()),
+            ("galaxies", counts.galaxies.to_string()),
+            ("known_regions", known_regions.to_string()),
+            ("materialized_regions", materialized_regions.to_string()),
+            ("gas_clouds", counts.gas_clouds.to_string()),
+            ("star_clusters", counts.star_clusters.to_string()),
+            ("star_systems", counts.star_systems.to_string()),
+            ("stars", counts.stars.to_string()),
+            ("planets", counts.planets.to_string()),
+            ("moons", counts.moons.to_string()),
+            ("asteroids", counts.asteroids.to_string()),
+            ("comets", counts.comets.to_string()),
+            ("asteroid_belts", counts.asteroid_belts.to_string()),
+            ("comet_clouds", counts.comet_clouds.to_string()),
+            ("debris_disks", counts.debris_disks.to_string()),
+            (
+                "protoplanetary_disks",
+                counts.protoplanetary_disks.to_string(),
+            ),
+            ("gas_reservoirs", counts.gas_reservoirs.to_string()),
+            ("gas_solar_masses", matter.gas_solar_masses.to_string()),
+            (
+                "stellar_solar_masses",
+                matter.stellar_solar_masses.to_string(),
+            ),
+            (
+                "protoplanetary_disk_solar_masses",
+                matter.protoplanetary_disk_solar_masses.to_string(),
+            ),
+            (
+                "planet_solar_masses",
+                matter.planet_solar_masses.to_string(),
+            ),
+            ("moon_solar_masses", matter.moon_solar_masses.to_string()),
+            (
+                "asteroid_solar_masses",
+                matter.asteroid_solar_masses.to_string(),
+            ),
+            ("comet_solar_masses", matter.comet_solar_masses.to_string()),
+            (
+                "aggregate_solar_masses",
+                matter.aggregate_solar_masses.to_string(),
+            ),
+            (
+                "tracked_solar_masses",
+                matter.tracked_solar_masses().to_string(),
+            ),
+            (
+                "gas_metal_solar_masses",
+                matter.gas_metal_solar_masses.to_string(),
+            ),
+            (
+                "stellar_birth_metal_proxy_solar_masses",
+                matter.stellar_birth_metal_proxy_solar_masses.to_string(),
+            ),
+            (
+                "disk_birth_metal_proxy_solar_masses",
+                matter.disk_birth_metal_proxy_solar_masses.to_string(),
+            ),
+            (
+                "tracked_metal_proxy_solar_masses",
+                matter.tracked_metal_proxy_solar_masses().to_string(),
+            ),
+            ("recorded_events", universe.events().len().to_string()),
+            (
+                "recorded_encounters",
+                universe.galaxy_encounters().len().to_string(),
+            ),
+        ];
+        for (key, value) in summaries {
+            append_csv_row(
+                &mut csv,
+                [
+                    "summary".to_owned(),
+                    String::new(),
+                    universe.clock().tick().to_string(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    key.to_owned(),
+                    value,
+                ],
+            );
+        }
+    }
+
+    std::fs::write(&args.output, csv)?;
+    diagnostics.emit("csv_export_written", &universe, Some(&args.output));
+    Ok(())
+}
+
+fn append_csv_row<const N: usize>(output: &mut String, fields: [String; N]) {
+    for (index, field) in fields.iter().enumerate() {
+        if index != 0 {
+            output.push(',');
+        }
+        if field.contains([',', '"', '\n', '\r']) {
+            output.push('"');
+            for character in field.chars() {
+                if character == '"' {
+                    output.push('"');
+                }
+                output.push(character);
+            }
+            output.push('"');
+        } else {
+            output.push_str(field);
+        }
+    }
+    output.push('\n');
 }
 
 fn show_stats(args: StatsArgs, diagnostics: &Diagnostics) -> Result<(), CliError> {
@@ -1451,6 +1720,45 @@ mod tests {
         assert!(matches!(args.object, Some(ObjectId::Star(id)) if id.value() == 12));
         assert_eq!(args.from_tick, Some(100));
         assert_eq!(args.through_tick, Some(200));
+    }
+
+    #[test]
+    fn parses_csv_export_selection_and_tick_range() {
+        let cli = Cli::try_parse_from([
+            "universe-sim",
+            "export",
+            "--state",
+            "universe.state",
+            "--output",
+            "history.csv",
+            "--dataset",
+            "history",
+            "--from-tick",
+            "10",
+            "--through-tick",
+            "20",
+        ])
+        .unwrap();
+        let CliCommand::Export(args) = cli.command else {
+            panic!("expected export command");
+        };
+        assert_eq!(args.dataset, ExportDataset::History);
+        assert_eq!(args.from_tick, Some(10));
+        assert_eq!(args.through_tick, Some(20));
+    }
+
+    #[test]
+    fn csv_rows_escape_delimiters_and_quotes() {
+        let mut csv = String::new();
+        append_csv_row(
+            &mut csv,
+            [
+                "a,b".to_owned(),
+                "say \"hi\"".to_owned(),
+                "plain".to_owned(),
+            ],
+        );
+        assert_eq!(csv, "\"a,b\",\"say \"\"hi\"\"\",plain\n");
     }
 
     #[test]

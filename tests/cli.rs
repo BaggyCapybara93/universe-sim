@@ -457,6 +457,28 @@ fn filters_events_by_location_object_and_tick_range() {
     ]);
     assert!(!invalid_range.status.success());
     assert!(text(&invalid_range.stderr).contains("must be less than or equal"));
+
+    let csv_path = directory.path().join("export.csv");
+    let exported = run(&[
+        "export",
+        "--state",
+        state_text,
+        "--output",
+        csv_path.to_str().unwrap(),
+        "--dataset",
+        "all",
+        "--from-tick",
+        tick,
+        "--through-tick",
+        tick,
+    ]);
+    assert!(exported.status.success(), "{}", text(&exported.stderr));
+    let csv = fs::read_to_string(csv_path).unwrap();
+    assert!(csv.starts_with("record,id,tick,galaxy_id,region,kind,"));
+    assert!(csv.lines().any(|line| line.starts_with("event,")), "{csv}");
+    assert!(csv.contains("summary,"));
+    assert!(csv.contains("star_systems"));
+    assert!(csv.contains("tracked_solar_masses"));
 }
 
 #[test]

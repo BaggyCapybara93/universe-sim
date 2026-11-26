@@ -67,12 +67,13 @@ Implemented in the current deterministic planetary-system model:
 ## History and exploration
 
 - [x] Add event filters for galaxy, region, type, object, and time range.
-- Add a `stats` command for births, deaths, remnants, impacts, and matter
+- [x] Add a `stats` command for births, deaths, remnants, impacts, and matter
   budgets.
-- Record object ancestry and causal links between events.
+- [x] Record object ancestry from clouds through clusters, systems, stars, and
+  planets.
+- Record causal links between events.
 - Support checkpoint branching and deterministic replay comparisons.
-- Export selected histories and population summaries in a machine-readable
-  format.
+- [x] Export selected histories and materialized population summaries as CSV.
 
 ## Visualization
 
