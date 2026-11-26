@@ -33,8 +33,9 @@ pub use objects::{
     StarSystem, StellarInteractionKind, StellarStage,
 };
 pub use orbital::{
-    GravityBody, LocalF32OrbitState, OrbitalElements, leapfrog_step, propagate_kepler,
-    propagate_kepler_f32_batch_local, propagate_kepler_f32_local,
+    GravityBody, LocalF32GravityBody, LocalF32OrbitState, OrbitalElements, leapfrog_step,
+    leapfrog_step_f32_local, propagate_kepler, propagate_kepler_f32_batch_local,
+    propagate_kepler_f32_local,
 };
 pub use region::{GalaxyRegion, MaterializedRegion, RegionCoord};
 pub use simulation::{MAX_CONCURRENT_GALAXIES, Universe};

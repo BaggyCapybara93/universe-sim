@@ -10,10 +10,15 @@
   and CPU/GPU error comparison. The benchmark cannot run here without an adapter.
 - Enabled the backend through optional `wgpu` 27.0.1 and `pollster`
   dependencies. Offline lock resolution selected cached compatible transitive
-  versions because network access is unavailable. Default tests passed (96
-  library, 15 CLI unit, 9 CLI integration); GPU-feature tests passed (98, 15,
+  versions because network access is unavailable. Default tests passed (97
+  library, 15 CLI unit, 9 CLI integration); GPU-feature tests passed (99, 15,
   and 9), with hardware comparison skipped because no adapter is available.
   All-feature Clippy passed with warnings denied.
+- Added a normalized CPU `f32` leapfrog stepper for local N-body systems. Its
+  two-body stability check runs 1,000 years at 128 steps per year; energy,
+  angular momentum, and orbital radius remain within documented bounds.
+- Fixed a missing `[f32; 3]` type annotation found by compiling the new gravity
+  path; `cargo check --features gpu --locked --offline` now succeeds.
 - Added an opt-in local-frame `f32` Kepler propagator returning AU and AU/year.
   It retains `f64` epoch/phase handling and does not alter simulation state.
   Comparison tests span 0.08–300 solar masses, 0.1–100 AU, eccentricity through

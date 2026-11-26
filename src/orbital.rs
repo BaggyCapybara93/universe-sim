@@ -6,6 +6,7 @@ use crate::time::SimDuration;
 use crate::units::{Angle, Length, Mass, Position, UnitError, Velocity};
 
 pub const GRAVITATIONAL_CONSTANT: f64 = 6.674_30e-11;
+const GRAVITATIONAL_CONSTANT_AU3_PER_SOLAR_MASS_YEAR2: f32 = 39.478_12;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OrbitalElements {
@@ -377,6 +378,155 @@ pub fn leapfrog_step(bodies: &mut [GravityBody], step_seconds: f64) -> Result<()
     Ok(())
 }
 
+/// A gravity body stored in normalized single-precision local coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalF32GravityBody {
+    mass_solar: f32,
+    position_au: [f32; 3],
+    velocity_au_per_year: [f32; 3],
+}
+
+impl LocalF32GravityBody {
+    /// Creates a body from solar masses, AU, and AU/year.
+    pub fn new(
+        mass_solar: f32,
+        position_au: [f32; 3],
+        velocity_au_per_year: [f32; 3],
+    ) -> Result<Self, OrbitalError> {
+        if !mass_solar.is_finite() || mass_solar <= 0.0 {
+            return Err(OrbitalError::InvalidPrimaryMass);
+        }
+        if position_au
+            .into_iter()
+            .chain(velocity_au_per_year)
+            .any(|value| !value.is_finite())
+        {
+            return Err(OrbitalError::InvalidF32Body);
+        }
+        Ok(Self {
+            mass_solar,
+            position_au,
+            velocity_au_per_year,
+        })
+    }
+
+    /// Converts a current SI gravity body into the local normalized frame.
+    pub fn from_gravity_body(body: GravityBody) -> Result<Self, OrbitalError> {
+        let position_au = body
+            .position
+            .meters()
+            .map(|value| (value / crate::units::METERS_PER_ASTRONOMICAL_UNIT) as f32);
+        let velocity_au_per_year = body.velocity.meters_per_second().map(|value| {
+            (value * crate::time::SECONDS_PER_YEAR as f64
+                / crate::units::METERS_PER_ASTRONOMICAL_UNIT) as f32
+        });
+        Self::new(
+            body.mass.solar_masses() as f32,
+            position_au,
+            velocity_au_per_year,
+        )
+    }
+
+    /// Converts this local state back to the existing SI gravity-body type.
+    pub fn to_gravity_body(self) -> Result<GravityBody, OrbitalError> {
+        Ok(GravityBody {
+            mass: Mass::from_solar_masses(f64::from(self.mass_solar))?,
+            position: Position::from_meters(
+                f64::from(self.position_au[0]) * crate::units::METERS_PER_ASTRONOMICAL_UNIT,
+                f64::from(self.position_au[1]) * crate::units::METERS_PER_ASTRONOMICAL_UNIT,
+                f64::from(self.position_au[2]) * crate::units::METERS_PER_ASTRONOMICAL_UNIT,
+            )?,
+            velocity: Velocity::from_meters_per_second(
+                f64::from(self.velocity_au_per_year[0])
+                    * crate::units::METERS_PER_ASTRONOMICAL_UNIT
+                    / crate::time::SECONDS_PER_YEAR as f64,
+                f64::from(self.velocity_au_per_year[1])
+                    * crate::units::METERS_PER_ASTRONOMICAL_UNIT
+                    / crate::time::SECONDS_PER_YEAR as f64,
+                f64::from(self.velocity_au_per_year[2])
+                    * crate::units::METERS_PER_ASTRONOMICAL_UNIT
+                    / crate::time::SECONDS_PER_YEAR as f64,
+            )?,
+        })
+    }
+
+    pub const fn mass_solar(self) -> f32 {
+        self.mass_solar
+    }
+
+    pub const fn position_au(self) -> [f32; 3] {
+        self.position_au
+    }
+
+    pub const fn velocity_au_per_year(self) -> [f32; 3] {
+        self.velocity_au_per_year
+    }
+}
+
+/// Advances a local `f32` N-body system by one leapfrog step.
+pub fn leapfrog_step_f32_local(
+    bodies: &mut [LocalF32GravityBody],
+    step_years: f32,
+) -> Result<(), OrbitalError> {
+    if !step_years.is_finite() || step_years <= 0.0 {
+        return Err(OrbitalError::InvalidStep);
+    }
+    let initial_accelerations = accelerations_f32_local(bodies)?;
+    for (body, acceleration) in bodies.iter_mut().zip(&initial_accelerations) {
+        let half_velocity = std::array::from_fn(|axis| {
+            body.velocity_au_per_year[axis] + 0.5_f32 * step_years * acceleration[axis]
+        });
+        body.position_au =
+            std::array::from_fn(|axis| body.position_au[axis] + step_years * half_velocity[axis]);
+        body.velocity_au_per_year = half_velocity;
+    }
+    let final_accelerations = accelerations_f32_local(bodies)?;
+    for (body, acceleration) in bodies.iter_mut().zip(&final_accelerations) {
+        body.velocity_au_per_year = std::array::from_fn(|axis| {
+            body.velocity_au_per_year[axis] + 0.5_f32 * step_years * acceleration[axis]
+        });
+        if body
+            .position_au
+            .into_iter()
+            .chain(body.velocity_au_per_year)
+            .any(|value| !value.is_finite())
+        {
+            return Err(OrbitalError::NonFiniteState);
+        }
+    }
+    Ok(())
+}
+
+fn accelerations_f32_local(bodies: &[LocalF32GravityBody]) -> Result<Vec<[f32; 3]>, OrbitalError> {
+    let mut values = vec![[0.0_f32; 3]; bodies.len()];
+    for first in 0..bodies.len() {
+        for second in first + 1..bodies.len() {
+            let delta: [f32; 3] = std::array::from_fn(|axis| {
+                bodies[second].position_au[axis] - bodies[first].position_au[axis]
+            });
+            let distance_squared = delta.iter().map(|value| value * value).sum::<f32>();
+            if !distance_squared.is_finite() {
+                return Err(OrbitalError::NonFiniteState);
+            }
+            if distance_squared == 0.0 {
+                return Err(OrbitalError::CoincidentBodies);
+            }
+            let inverse_distance_cubed = 1.0_f32 / (distance_squared * distance_squared.sqrt());
+            for axis in 0..3 {
+                values[first][axis] += GRAVITATIONAL_CONSTANT_AU3_PER_SOLAR_MASS_YEAR2
+                    * bodies[second].mass_solar
+                    * delta[axis]
+                    * inverse_distance_cubed;
+                values[second][axis] -= GRAVITATIONAL_CONSTANT_AU3_PER_SOLAR_MASS_YEAR2
+                    * bodies[first].mass_solar
+                    * delta[axis]
+                    * inverse_distance_cubed;
+            }
+        }
+    }
+    Ok(values)
+}
+
 fn accelerations(bodies: &[GravityBody]) -> Result<Vec<[f64; 3]>, OrbitalError> {
     let mut values = vec![[0.0; 3]; bodies.len()];
     for first in 0..bodies.len() {
@@ -416,6 +566,8 @@ fn dot(first: [f64; 3], second: [f64; 3]) -> f64 {
 pub enum OrbitalError {
     InvalidElements(String),
     InvalidPrimaryMass,
+    InvalidF32Body,
+    NonFiniteState,
     InvalidStep,
     CoincidentBodies,
     KeplerDidNotConverge,
@@ -427,6 +579,10 @@ impl fmt::Display for OrbitalError {
         match self {
             Self::InvalidElements(message) => write!(formatter, "invalid orbit: {message}"),
             Self::InvalidPrimaryMass => formatter.write_str("primary mass must be positive"),
+            Self::InvalidF32Body => {
+                formatter.write_str("f32 gravity-body coordinates must be finite")
+            }
+            Self::NonFiniteState => formatter.write_str("orbital state became non-finite"),
             Self::InvalidStep => {
                 formatter.write_str("integration step must be positive and finite")
             }
@@ -657,6 +813,85 @@ mod tests {
             })
             .collect();
         assert_eq!(batch, independent);
+    }
+
+    #[test]
+    fn local_f32_leapfrog_keeps_orbital_invariants_bounded_for_one_thousand_years() {
+        let earth_mass = Mass::from_kilograms(KILOGRAMS_PER_EARTH_MASS)
+            .unwrap()
+            .solar_masses() as f32;
+        let circular_speed = GRAVITATIONAL_CONSTANT_AU3_PER_SOLAR_MASS_YEAR2.sqrt();
+        let mut bodies = [
+            LocalF32GravityBody::new(1.0, [0.0; 3], [0.0; 3]).unwrap(),
+            LocalF32GravityBody::new(earth_mass, [1.0, 0.0, 0.0], [0.0, circular_speed, 0.0])
+                .unwrap(),
+        ];
+        let initial_energy = local_f32_total_energy(&bodies);
+        let initial_angular_momentum = local_f32_total_angular_momentum(&bodies);
+        let mut minimum_radius = f32::INFINITY;
+        let mut maximum_radius = 0.0_f32;
+        for _ in 0..128_000 {
+            leapfrog_step_f32_local(&mut bodies, 1.0 / 128.0).unwrap();
+            let first = bodies[0].position_au();
+            let second = bodies[1].position_au();
+            let radius = (0..3)
+                .map(|axis| (second[axis] - first[axis]).powi(2))
+                .sum::<f32>()
+                .sqrt();
+            minimum_radius = minimum_radius.min(radius);
+            maximum_radius = maximum_radius.max(radius);
+        }
+        let energy_error =
+            ((local_f32_total_energy(&bodies) - initial_energy) / initial_energy).abs();
+        let angular_momentum_error = ((local_f32_total_angular_momentum(&bodies)
+            - initial_angular_momentum)
+            / initial_angular_momentum)
+            .abs();
+        assert!(
+            energy_error < 2.0e-3,
+            "relative energy error: {energy_error}"
+        );
+        assert!(
+            angular_momentum_error < 2.0e-4,
+            "relative angular-momentum error: {angular_momentum_error}"
+        );
+        assert!(minimum_radius > 0.99, "minimum radius: {minimum_radius}");
+        assert!(maximum_radius < 1.01, "maximum radius: {maximum_radius}");
+    }
+
+    fn local_f32_total_energy(bodies: &[LocalF32GravityBody]) -> f32 {
+        let kinetic = bodies
+            .iter()
+            .map(|body| {
+                let velocity = body.velocity_au_per_year();
+                0.5_f32
+                    * body.mass_solar()
+                    * velocity.iter().map(|value| value * value).sum::<f32>()
+            })
+            .sum::<f32>();
+        let first = bodies[0].position_au();
+        let second = bodies[1].position_au();
+        let radius = (0..3)
+            .map(|axis| (second[axis] - first[axis]).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        kinetic
+            - GRAVITATIONAL_CONSTANT_AU3_PER_SOLAR_MASS_YEAR2
+                * bodies[0].mass_solar()
+                * bodies[1].mass_solar()
+                / radius
+    }
+
+    fn local_f32_total_angular_momentum(bodies: &[LocalF32GravityBody]) -> f32 {
+        let mut total = [0.0_f32; 3];
+        for body in bodies {
+            let [x, y, z] = body.position_au();
+            let [vx, vy, vz] = body.velocity_au_per_year();
+            total[0] += body.mass_solar() * (y * vz - z * vy);
+            total[1] += body.mass_solar() * (z * vx - x * vz);
+            total[2] += body.mass_solar() * (x * vy - y * vx);
+        }
+        total.iter().map(|value| value * value).sum::<f32>().sqrt()
     }
 
     #[test]

@@ -501,6 +501,13 @@ axis. These bounds cover this test matrix only and do not establish full-run
 compatibility, save/load equivalence, cross-device determinism, or a performance
 gain.
 
+`leapfrog_step_f32_local` is a separate normalized CPU N-body prototype. In the
+current two-body stability test, a one-Earth-mass body orbits a one-solar-mass
+body at 1 AU for 1,000 years with 128 steps per year. The test bounds relative
+energy drift below `2e-3`, angular-momentum drift below `2e-4`, and radius to
+0.99–1.01 AU. This checks one resolved orbit and does not validate close
+encounters, wide mass ranges, full simulation events, or save/load continuation.
+
 An optional `gpu` Cargo feature adds a `wgpu` compute kernel for batches of
 independent orbits. It uses the same prepared `f32` parameters and output units;
 the reusable `GpuKeplerBackend` avoids recreating its device and pipeline for
