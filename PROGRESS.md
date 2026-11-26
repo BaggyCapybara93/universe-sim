@@ -6,3 +6,5 @@
   while selective and statistical simulation remain optional run modes.
 - Expanded the distributed simulation roadmap to cover cluster-aware execution,
   coordination, recovery, and scaling for holistic simulation.
+- Added a visualization roadmap for interactive exploration, optional `wgpu`
+  rendering, and efficient updates for large or distributed simulations.
