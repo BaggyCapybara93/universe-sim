@@ -35,6 +35,7 @@ pub fn propagate_kepler_batch(
 /// Reusable `wgpu` device and pipeline for repeated orbit batches.
 pub struct GpuKeplerBackend {
     _instance: wgpu::Instance,
+    adapter_info: wgpu::AdapterInfo,
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::ComputePipeline,
@@ -60,6 +61,7 @@ impl GpuKeplerBackend {
             .request_device(&wgpu::DeviceDescriptor::default())
             .await
             .map_err(|error| GpuError::RequestDevice(error.to_string()))?;
+        let adapter_info = adapter.get_info();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Batched f32 Kepler propagation"),
             source: wgpu::ShaderSource::Wgsl(include_str!("kepler.wgsl").into()),
@@ -74,10 +76,16 @@ impl GpuKeplerBackend {
         });
         Ok(Self {
             _instance: instance,
+            adapter_info,
             device,
             queue,
             pipeline,
         })
+    }
+
+    /// Returns the selected adapter details for diagnostics and benchmarks.
+    pub const fn adapter_info(&self) -> &wgpu::AdapterInfo {
+        &self.adapter_info
     }
 
     /// Executes an independent-orbit batch on this backend's adapter.

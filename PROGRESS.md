@@ -14,6 +14,9 @@
   library, 15 CLI unit, 9 CLI integration); GPU-feature tests passed (99, 15,
   and 9), with hardware comparison skipped because no adapter is available.
   All-feature Clippy passed with warnings denied.
+- Retained the selected adapter's details on the reusable backend for
+  diagnostics and benchmark attribution. GPU-feature tests and all-feature
+  Clippy pass after this change.
 - Added a normalized CPU `f32` leapfrog stepper for local N-body systems. Its
   two-body stability check runs 1,000 years at 128 steps per year; energy,
   angular momentum, and orbital radius remain within documented bounds.
