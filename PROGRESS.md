@@ -1,5 +1,18 @@
 # Progress
 
+- Added rogue planets with deterministic ballistic drift from the stellar
+  ejection time, birth-system ancestry, and `rogue-planets` and `inspect`
+  output. Existing moons follow the drifting planet. State format 21 records
+  launch states in the primary origin, and materialized regions reconstruct
+  them by replay. Legacy unbound planet records retain their saved positions.
+- Ordered planetary disk maturation before later stellar transitions so a
+  planet can be formed and ejected in one large advance. Added regression
+  coverage for ballistic motion, checkpoint continuation, region replay,
+  moon propagation, older checkpoints, and CLI discovery. Default and
+  all-feature tests, all-feature Clippy, the release build, and the
+  benchmark smoke test passed. A hardware comparison remains unverified
+  because the validation shell could not acquire a GPU adapter.
+
 - Added the optional `gpu` feature with a `wgpu` compute kernel for batches of
   independent local-frame Kepler orbits and a CPU `f32` batch fallback. WGSL
   syntax/validation and CPU batch equivalence pass. The current environment has

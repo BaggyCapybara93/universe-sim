@@ -982,7 +982,8 @@ fn expanded_star_physically_consumes_intersecting_planet() {
         star.current_mass = Mass::from_solar_masses(1.0).unwrap();
         star.stage = StellarStage::Giant;
     }
-    let impacts = objects.apply_direct_planet_collisions(star_id, StellarStage::Giant);
+    let impacts =
+        objects.apply_direct_planet_collisions(star_id, StellarStage::Giant, SimDuration::ZERO);
     assert_eq!(impacts.len(), 1);
     assert_eq!(impacts[0].kind, PlanetImpactKind::Destroyed);
     assert_eq!(

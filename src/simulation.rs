@@ -27,8 +27,8 @@ use crate::rng::{derive_object_seed, derive_region_seed};
 use crate::time::{SimDuration, SimulationClock, TickDuration, TimeError};
 use crate::units::{Position, Velocity};
 
-pub const STATE_FORMAT_VERSION: u32 = 20;
-pub const SIMULATION_VERSION: u32 = 9;
+pub const STATE_FORMAT_VERSION: u32 = 21;
+pub const SIMULATION_VERSION: u32 = 10;
 pub const GENERATION_VERSION: u32 = 15;
 pub const RNG_VERSION: u32 = 1;
 pub const MAX_CONCURRENT_GALAXIES: usize = 4;
@@ -204,6 +204,20 @@ impl Universe {
         &self.events
     }
 
+    /// Unbound planets in materialized regions, keyed by their birth region.
+    pub fn rogue_planets(&self) -> impl Iterator<Item = (GalaxyRegion, &crate::Planet)> + '_ {
+        self.galaxy_regions()
+            .filter_map(|(key, _, _)| {
+                self.region_objects_in(key.galaxy_id(), key.coordinate())
+                    .map(|objects| (key, objects))
+            })
+            .flat_map(|(key, objects)| {
+                objects.planets().filter_map(move |planet| {
+                    (planet.status() == crate::PlanetStatus::Unbound).then_some((key, planet))
+                })
+            })
+    }
+
     pub fn region_objects(&self, coordinate: RegionCoord) -> Option<&ObjectRegistry> {
         self.region_objects_in(self.primary_galaxy_id(), coordinate)
     }
@@ -299,7 +313,12 @@ impl Universe {
             .map_err(RegionError::Generation)?;
         transitions.extend(
             objects
-                .advance_stars_to(self.clock.elapsed(), self.clock.tick_duration().duration())
+                .advance_stars_with_planet_formation_to(
+                    self.clock.elapsed(),
+                    self.clock.tick_duration().duration(),
+                    region_seed,
+                    self.config.generation,
+                )
                 .map_err(RegionError::Time)?,
         );
         objects
@@ -430,7 +449,12 @@ impl Universe {
             .map_err(SimulationAdvanceError::Objects)?;
         origin_transitions.extend(
             self.objects
-                .advance_stars_to(next_clock.elapsed(), next_clock.tick_duration().duration())
+                .advance_stars_with_planet_formation_to(
+                    next_clock.elapsed(),
+                    next_clock.tick_duration().duration(),
+                    universe_seed,
+                    self.config.generation,
+                )
                 .map_err(SimulationAdvanceError::Time)?,
         );
         self.objects
@@ -474,7 +498,12 @@ impl Universe {
             transitions.extend(
                 region
                     .objects_mut()
-                    .advance_stars_to(next_clock.elapsed(), next_clock.tick_duration().duration())
+                    .advance_stars_with_planet_formation_to(
+                        next_clock.elapsed(),
+                        next_clock.tick_duration().duration(),
+                        region_seed,
+                        generation,
+                    )
                     .map_err(SimulationAdvanceError::Time)?,
             );
             region
@@ -743,8 +772,10 @@ impl Universe {
         require_version(
             &fields,
             "simulation_version",
-            if state_format_version >= 20 {
+            if state_format_version >= 21 {
                 SIMULATION_VERSION
+            } else if state_format_version >= 20 {
+                9
             } else if state_format_version >= 19 {
                 8
             } else if state_format_version >= 18 {
@@ -1052,7 +1083,12 @@ impl Universe {
                 )
                 .map_err(StateError::Objects)?;
             region_objects
-                .advance_stars_to(elapsed, tick_duration.duration())
+                .advance_stars_with_planet_formation_to(
+                    elapsed,
+                    tick_duration.duration(),
+                    region_seed,
+                    generation,
+                )
                 .map_err(StateError::Time)?;
             region_objects
                 .advance_planetary_formation_to(region_seed, generation, elapsed)
@@ -1231,7 +1267,12 @@ impl Universe {
         })?;
         let transitions = universe
             .objects
-            .advance_stars_to(elapsed, tick_duration.duration())
+            .advance_stars_with_planet_formation_to(
+                elapsed,
+                tick_duration.duration(),
+                universe.seed(),
+                universe.config().generation,
+            )
             .map_err(StateError::Time)?;
         universe
             .objects
@@ -1598,6 +1639,15 @@ fn validate_registry(
     elapsed: SimDuration,
     generation: GenerationConfig,
 ) -> Result<(), StateError> {
+    if objects.planets().any(|planet| {
+        planet
+            .rogue_trajectory()
+            .is_some_and(|trajectory| trajectory.ejected_at() > elapsed)
+    }) {
+        return Err(StateError::Invalid(
+            "planet ejection lies after the universal clock".to_owned(),
+        ));
+    }
     if objects.stars().any(|star| {
         star.epoch_age()
             .checked_add(SimDuration::from_seconds(
@@ -1873,8 +1923,7 @@ mod tests {
     #[test]
     fn version_nineteen_state_recovers_birth_atmosphere_from_saved_class() {
         let universe = Universe::new(test_config()).unwrap();
-        let legacy = universe
-            .encode()
+        let legacy = version_twenty_fixture(&universe)
             .lines()
             .map(|line| {
                 if line.starts_with("P|") {
@@ -1890,16 +1939,143 @@ mod tests {
         for planet in restored.objects().planets() {
             assert_eq!(planet.birth_atmosphere(), planet.atmosphere());
         }
-        assert!(restored.encode().contains("state_format_version=20"));
+        assert!(restored.encode().contains("state_format_version=21"));
     }
 
     fn test_config() -> SimulationConfig {
         SimulationConfig::new(918_273_645, "1 kyr".parse().unwrap())
     }
 
-    fn legacy_state_without_galaxy_sections(universe: &Universe) -> String {
+    #[test]
+    fn rogue_trajectories_survive_checkpoints_and_region_replay() {
+        let mut config = SimulationConfig::new(42, "1 kyr".parse().unwrap());
+        config.generation.galaxies = 2;
+        config.generation.star_systems = 128;
+        config.generation.star_mass_solar_min = 10.0;
+        config.generation.star_mass_solar_max = 10.0;
+        config.generation.planets_per_system_min = 1;
+        config.generation.planets_per_system_max = 1;
+        config.generation.orbit_au_min = 80.0;
+        config.generation.orbit_au_max = 80.0;
+        let mut direct = Universe::new(config).unwrap();
+        direct.materialize_all_galaxy_origins().unwrap();
+        let mut staged = direct.clone();
+
+        direct.advance_ticks(110_000).unwrap();
+        staged.advance_ticks(45_000).unwrap();
+        staged = Universe::decode(&staged.encode()).unwrap();
+        staged.advance_ticks(65_000).unwrap();
+        let mut restored = Universe::decode(&direct.encode()).unwrap();
+        let secondary = restored.galaxies().nth(1).unwrap().id();
+        restored
+            .unload_region_in(secondary, RegionCoord::ORIGIN)
+            .unwrap();
+        assert!(
+            restored
+                .rogue_planets()
+                .all(|(key, _)| key.galaxy_id() != secondary)
+        );
+        restored
+            .materialize_region_in(secondary, RegionCoord::ORIGIN)
+            .unwrap();
+
+        let trajectories = |universe: &Universe| {
+            universe
+                .rogue_planets()
+                .map(|(key, planet)| {
+                    let trajectory = *planet.rogue_trajectory().unwrap();
+                    assert!(trajectory.ejected_at() >= planet.formed_at());
+                    let seconds = (universe.clock().elapsed().seconds()
+                        - trajectory.ejected_at().seconds())
+                        as f64;
+                    let launch = trajectory.launch_position().meters();
+                    let velocity = trajectory.launch_velocity().meters_per_second();
+                    assert_eq!(
+                        planet.position().meters(),
+                        std::array::from_fn(|i| launch[i] + velocity[i] * seconds)
+                    );
+                    assert_eq!(planet.velocity(), trajectory.launch_velocity());
+                    assert_ne!(planet.position(), trajectory.launch_position());
+                    assert!(!planet.is_in_habitable_zone());
+                    assert!(universe.events().iter().any(|event| {
+                        event.galaxy_id() == key.galaxy_id()
+                            && event.region() == key.coordinate()
+                            && event.impacts().iter().any(|impact| {
+                                impact.planet_id == planet.id()
+                                    && impact.kind == crate::PlanetImpactKind::Unbound
+                            })
+                    }));
+                    (key, planet.id(), planet.formed_at(), trajectory)
+                })
+                .collect::<Vec<_>>()
+        };
+        let expected = trajectories(&direct);
+        assert!(
+            expected
+                .iter()
+                .any(|(key, _, _, _)| key.galaxy_id() == direct.primary_galaxy_id())
+        );
+        // The secondary galaxy includes a disk that matures between checkpoints.
+        assert!(
+            expected
+                .iter()
+                .any(|(key, _, formed, _)| key.galaxy_id() == secondary
+                    && *formed > SimDuration::ZERO)
+        );
+        assert_eq!(trajectories(&staged), expected);
+        assert_eq!(trajectories(&restored), expected);
+
+        let (moon, planet) = direct
+            .objects()
+            .moons()
+            .find_map(|moon| {
+                let planet = direct.objects().planet(moon.planet_id()).unwrap();
+                planet.rogue_trajectory().map(|_| (moon, planet))
+            })
+            .expect("a rogue planet carries a moon");
+        let (position, velocity) = crate::propagate_kepler(
+            moon.orbital_elements(),
+            planet.mass(),
+            direct.clock().elapsed(),
+            planet.position(),
+            planet.velocity(),
+        )
+        .unwrap();
+        assert_eq!((moon.position(), moon.velocity()), (position, velocity));
+
+        let mut legacy = Universe::decode(&version_twenty_fixture(&direct)).unwrap();
+        let (planet_id, previous_position) = legacy
+            .rogue_planets()
+            .find(|(key, _)| key.galaxy_id() == legacy.primary_galaxy_id())
+            .map(|(_, planet)| {
+                assert!(planet.rogue_trajectory().is_none());
+                (planet.id(), planet.position())
+            })
+            .unwrap();
+        legacy.advance_ticks(1_000).unwrap();
+        let planet = legacy.objects().planet(planet_id).unwrap();
+        assert_eq!(planet.position(), previous_position);
+        assert!(planet.rogue_trajectory().is_none());
+    }
+
+    fn version_twenty_fixture(universe: &Universe) -> String {
         universe
             .encode()
+            .lines()
+            .map(|line| match line {
+                "state_format_version=21" => "state_format_version=20".to_owned(),
+                "simulation_version=10" => "simulation_version=9".to_owned(),
+                _ if line.starts_with("P|") => {
+                    line.split('|').take(34).collect::<Vec<_>>().join("|")
+                }
+                _ => line.to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn legacy_state_without_galaxy_sections(universe: &Universe) -> String {
+        version_twenty_fixture(universe)
             .split("[galaxy_motion]\n")
             .next()
             .unwrap()
@@ -1949,8 +2125,7 @@ mod tests {
         let expected = system.position();
         let [cx, cy, cz] = cluster.position().meters();
         let system_prefix = format!("Y|{}|", system.id().value());
-        let legacy = universe
-            .encode()
+        let legacy = version_twenty_fixture(&universe)
             .lines()
             .map(|line| {
                 if line.starts_with(&system_prefix) {
@@ -1976,7 +2151,7 @@ mod tests {
                 .position(),
             expected
         );
-        assert!(restored.encode().contains("state_format_version=20"));
+        assert!(restored.encode().contains("state_format_version=21"));
     }
 
     #[test]
@@ -1988,8 +2163,7 @@ mod tests {
             .find(|star| star.stage() == crate::objects::StellarStage::MainSequence)
             .unwrap();
         let star_prefix = format!("S|{}|", star.id().value());
-        let old = universe
-            .encode()
+        let old = version_twenty_fixture(&universe)
             .lines()
             .map(|line| {
                 if line.starts_with(&star_prefix) {
@@ -2009,7 +2183,7 @@ mod tests {
             restored.objects().star(star.id()).unwrap().luminosity(),
             star.luminosity()
         );
-        assert!(restored.encode().contains("state_format_version=20"));
+        assert!(restored.encode().contains("state_format_version=21"));
     }
 
     #[test]
@@ -2678,9 +2852,9 @@ mod tests {
                 migrated.push(line.split('|').take(12).collect::<Vec<_>>().join("|"));
             } else {
                 migrated.push(
-                    line.replace("state_format_version=20", "state_format_version=2")
+                    line.replace("state_format_version=21", "state_format_version=2")
                         .replace("generation_version=15", "generation_version=1")
-                        .replace("simulation_version=9", "simulation_version=1"),
+                        .replace("simulation_version=10", "simulation_version=1"),
                 );
             }
         }
@@ -2722,7 +2896,7 @@ mod tests {
             .join("\n");
         let decoded = Universe::decode(&encoded).unwrap();
         let upgraded = decoded.encode();
-        assert!(upgraded.contains("state_format_version=20"));
+        assert!(upgraded.contains("state_format_version=21"));
         assert!(upgraded.contains("generation_version=15"));
         assert_eq!(decoded.objects().gas_composition(), Default::default());
     }

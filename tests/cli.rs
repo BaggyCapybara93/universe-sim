@@ -44,6 +44,43 @@ fn text(bytes: &[u8]) -> String {
 }
 
 #[test]
+fn lists_and_inspects_rogue_planets_in_saved_state() {
+    let directory = TestDirectory::new();
+    let state = directory.path().join("rogues.state");
+    let state_text = state.to_str().unwrap();
+    let mut config = universe_sim::SimulationConfig::new(42, "1 kyr".parse().unwrap());
+    config.generation.star_systems = 64;
+    config.generation.star_mass_solar_min = 10.0;
+    config.generation.star_mass_solar_max = 10.0;
+    config.generation.planets_per_system_min = 1;
+    config.generation.planets_per_system_max = 1;
+    config.generation.orbit_au_min = 80.0;
+    config.generation.orbit_au_max = 80.0;
+    Universe::new(config).unwrap().save(&state).unwrap();
+
+    let advanced = run(&["simulate", "--state", state_text, "--ticks", "20000"]);
+    assert!(advanced.status.success(), "{}", text(&advanced.stderr));
+    let saved = fs::read(&state).unwrap();
+    let listed = run(&["rogue-planets", "--state", state_text, "--region", "0,0,0"]);
+    assert!(listed.status.success(), "{}", text(&listed.stderr));
+    let output = text(&listed.stdout);
+    assert!(output.contains("birth system SYS-"));
+    assert!(output.contains("ejected at"));
+    let planet_id = output.split_whitespace().next().unwrap();
+    assert!(planet_id.starts_with("P-"));
+    let inspected = run(&["inspect", "--state", state_text, planet_id]);
+    assert!(inspected.status.success(), "{}", text(&inspected.stderr));
+    let inspection = text(&inspected.stdout);
+    assert!(inspection.contains("Unbound (rogue planet)"));
+    assert!(inspection.contains("Birth star: S-"));
+    assert!(inspection.contains("Launch position:"));
+    let filtered = run(&["rogue-planets", "--state", state_text, "--region", "-1,0,0"]);
+    assert!(filtered.status.success(), "{}", text(&filtered.stderr));
+    assert!(text(&filtered.stdout).contains("No rogue planets"));
+    assert_eq!(fs::read(&state).unwrap(), saved);
+}
+
+#[test]
 fn creates_advances_and_inspects_generated_objects() {
     let directory = TestDirectory::new();
     let state = directory.path().join("universe.state");
@@ -534,9 +571,13 @@ fn rejects_corrupted_or_incompatible_state_through_the_cli() {
     let created = run(&["new", "--seed", "7", "--output", state_text]);
     assert!(created.status.success(), "{}", text(&created.stderr));
 
-    let contents = fs::read_to_string(&state)
-        .unwrap()
-        .replace("state_format_version=20", "state_format_version=99");
+    let contents = fs::read_to_string(&state).unwrap().replace(
+        &format!(
+            "state_format_version={}",
+            universe_sim::simulation::STATE_FORMAT_VERSION
+        ),
+        "state_format_version=99",
+    );
     fs::write(&state, contents).unwrap();
     let inspected = run(&["inspect", "--state", state_text]);
     assert!(!inspected.status.success());

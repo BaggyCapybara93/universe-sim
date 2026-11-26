@@ -457,8 +457,13 @@ impl ObjectRegistry {
             }
             // Feedback at or before this collapse must precede the new birth.
             events.extend(
-                self.advance_stars_to(formation_time, tick_duration)
-                    .map_err(|error| ObjectError(error.to_string()))?,
+                self.advance_stars_with_planet_formation_to(
+                    formation_time,
+                    tick_duration,
+                    seed,
+                    config,
+                )
+                .map_err(|error| ObjectError(error.to_string()))?,
             );
             let tidal_strength = encounters
                 .iter()
@@ -690,105 +695,124 @@ impl ObjectRegistry {
         config: GenerationConfig,
         elapsed: SimDuration,
     ) -> Result<(), ObjectError> {
-        let accretion_delay =
-            SimDuration::from_years(5_000_000).map_err(|error| ObjectError(error.to_string()))?;
         let system_ids: Vec<_> = self.star_systems.keys().copied().collect();
         for system_id in system_ids {
-            let system = self.star_systems[&system_id].clone();
-            if !system.planet_ids.is_empty() {
-                continue;
-            }
-            let Some(disk_id) = system.protoplanetary_disk_ids.first().copied() else {
-                continue;
-            };
-            let disk = self.protoplanetary_disks[&disk_id].clone();
-            let formation_time = disk
-                .formed_at
-                .checked_add(accretion_delay)
-                .ok_or_else(|| ObjectError("planet formation time overflow".to_owned()))?;
-            if elapsed < formation_time {
-                continue;
-            }
-            if elapsed >= disk.dissipates_at {
-                if let Some(disk) = self.protoplanetary_disks.get_mut(&disk_id) {
-                    disk.remaining_mass = Mass::from_kilograms(0.0)?;
-                }
-                continue;
-            }
+            self.advance_planetary_formation_in(system_id, seed, config, elapsed)?;
+        }
+        self.validate()
+    }
 
-            let star = self.stars[&system.star_id].clone();
-            let mut rng = StableRng::new(derive_object_seed(
+    pub(super) fn advance_planetary_formation_in(
+        &mut self,
+        system_id: StarSystemId,
+        seed: u64,
+        config: GenerationConfig,
+        elapsed: SimDuration,
+    ) -> Result<(), ObjectError> {
+        let system = &self.star_systems[&system_id];
+        if !system.planet_ids.is_empty() {
+            return Ok(());
+        }
+        let Some(&disk_id) = system.protoplanetary_disk_ids.first() else {
+            return Ok(());
+        };
+        let disk = &self.protoplanetary_disks[&disk_id];
+        if disk.remaining_mass.kilograms() == 0.0 {
+            return Ok(());
+        }
+        let accretion_delay = SimDuration::from_seconds(5_000_000 * SECONDS_PER_YEAR);
+        let formation_time = disk
+            .formed_at
+            .checked_add(accretion_delay)
+            .ok_or_else(|| ObjectError("planet formation time overflow".to_owned()))?;
+        if elapsed < formation_time {
+            return Ok(());
+        }
+        let star = &self.stars[&system.star_id];
+        if formation_time >= disk.dissipates_at || star.current_mass.kilograms() == 0.0 {
+            self.protoplanetary_disks
+                .get_mut(&disk_id)
+                .expect("disk exists")
+                .remaining_mass = Mass::from_kilograms(0.0)?;
+            return Ok(());
+        }
+        let mut rng = StableRng::new(derive_object_seed(
+            seed,
+            disk_id.value(),
+            "planet-formation-v1",
+        ));
+        let count = super::planetary::generate_planet_count(
+            &mut rng,
+            config,
+            star.current_mass,
+            star.metallicity,
+        );
+        let radii = super::planetary::stable_orbital_radii(&mut rng, count, config);
+        let material = star.birth_composition;
+        let mut planets = Vec::with_capacity(radii.len());
+        let mut moons = Vec::new();
+        for (index, orbit_au) in radii.into_iter().enumerate() {
+            let index = u64::try_from(index).expect("planet index fits in u64");
+            let planet_id = PlanetId::new(derive_object_seed(
                 seed,
-                disk_id.value(),
-                "planet-formation-v1",
+                disk_id.value() ^ index,
+                "formed-planet-id-v1",
             ));
-            let count = super::planetary::generate_planet_count(
-                &mut rng,
-                config,
+            let planet = super::planetary::generate_planet(
+                seed,
+                planet_id,
+                system_id,
+                star.id,
+                system.position,
+                system.velocity,
                 star.current_mass,
-                star.metallicity,
-            );
-            let radii = super::planetary::stable_orbital_radii(&mut rng, count, config);
-            let material = star.birth_composition;
-            let mut planet_ids = Vec::new();
-            let mut moon_ids = Vec::new();
-            for (index, orbit_au) in radii.into_iter().enumerate() {
-                let index = u64::try_from(index).expect("planet index fits in u64");
-                let planet_id = PlanetId::new(derive_object_seed(
+                star.luminosity,
+                orbit_au,
+                material,
+                formation_time,
+                config,
+            )?;
+            let moon_count = super::planetary::generate_moon_count(&mut rng, planet.mass);
+            for moon_index in 0..moon_count {
+                let moon_id = MoonId::new(derive_object_seed(
                     seed,
-                    disk_id.value() ^ index,
-                    "formed-planet-id-v1",
+                    disk_id.value() ^ (index << 8) ^ u64::from(moon_index),
+                    "formed-moon-id-v1",
                 ));
-                let planet = super::planetary::generate_planet(
-                    seed,
-                    planet_id,
+                if let Some(moon) = super::planetary::generate_moon(
+                    moon_id,
+                    planet.id,
                     system_id,
-                    star.id,
                     system.position,
                     system.velocity,
+                    planet.mass,
                     star.current_mass,
                     star.luminosity,
                     orbit_au,
-                    material,
                     formation_time,
-                    config,
-                )?;
-                let moon_count = super::planetary::generate_moon_count(&mut rng, planet.mass);
-                for moon_index in 0..moon_count {
-                    let moon_id = MoonId::new(derive_object_seed(
-                        seed,
-                        disk_id.value() ^ (index << 8) ^ u64::from(moon_index),
-                        "formed-moon-id-v1",
-                    ));
-                    if let Some(moon) = super::planetary::generate_moon(
-                        moon_id,
-                        planet.id,
-                        system_id,
-                        system.position,
-                        system.velocity,
-                        planet.mass,
-                        star.current_mass,
-                        star.luminosity,
-                        orbit_au,
-                        formation_time,
-                        &mut rng,
-                    )? {
-                        self.moons.insert(moon_id, moon);
-                        moon_ids.push(moon_id);
-                    }
+                    &mut rng,
+                )? {
+                    moons.push(moon);
                 }
-                self.planets.insert(planet_id, planet);
-                planet_ids.push(planet_id);
             }
-            if let Some(system) = self.star_systems.get_mut(&system_id) {
-                system.planet_ids = planet_ids;
-                system.moon_ids.extend(moon_ids);
-            }
-            if let Some(disk) = self.protoplanetary_disks.get_mut(&disk_id) {
-                disk.remaining_mass = Mass::from_kilograms(0.0)?;
-            }
+            planets.push(planet);
         }
-        self.validate()?;
+        let system = self
+            .star_systems
+            .get_mut(&system_id)
+            .expect("system exists");
+        system
+            .planet_ids
+            .extend(planets.iter().map(|planet| planet.id));
+        system.moon_ids.extend(moons.iter().map(|moon| moon.id));
+        self.planets
+            .extend(planets.into_iter().map(|planet| (planet.id, planet)));
+        self.moons
+            .extend(moons.into_iter().map(|moon| (moon.id, moon)));
+        self.protoplanetary_disks
+            .get_mut(&disk_id)
+            .expect("disk exists")
+            .remaining_mass = Mass::from_kilograms(0.0)?;
         Ok(())
     }
 

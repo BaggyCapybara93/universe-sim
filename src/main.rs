@@ -57,6 +57,8 @@ enum CliCommand {
     Events(EventsArgs),
     /// List recorded galaxy close passages and mergers.
     Encounters(EncountersArgs),
+    /// List unbound planets in materialized regions.
+    RoguePlanets(RoguePlanetsArgs),
     /// Summarize materialized populations, recorded events, and matter.
     Stats(StatsArgs),
     /// Export recorded history and materialized summary data as CSV.
@@ -230,6 +232,20 @@ struct GalaxiesArgs {
 }
 
 #[derive(Debug, Args)]
+struct RoguePlanetsArgs {
+    #[arg(long, value_name = "PATH")]
+    state: PathBuf,
+
+    /// Show only planets born in this galaxy.
+    #[arg(long, value_name = "G-ID")]
+    galaxy: Option<GalaxyId>,
+
+    /// Show only planets born in this region coordinate.
+    #[arg(long, allow_hyphen_values = true)]
+    region: Option<RegionCoord>,
+}
+
+#[derive(Debug, Args)]
 struct EventsArgs {
     #[arg(long, value_name = "PATH")]
     state: PathBuf,
@@ -342,6 +358,7 @@ fn run(command: CliCommand, diagnostics: &Diagnostics) -> Result<(), CliError> {
         CliCommand::Galaxies(args) => list_galaxies(args, diagnostics),
         CliCommand::Events(args) => list_events(args, diagnostics),
         CliCommand::Encounters(args) => list_encounters(args, diagnostics),
+        CliCommand::RoguePlanets(args) => list_rogue_planets(args, diagnostics),
         CliCommand::Stats(args) => show_stats(args, diagnostics),
         CliCommand::Export(args) => export_csv(args, diagnostics),
     }
@@ -668,6 +685,36 @@ fn inspect(args: InspectArgs, diagnostics: &Diagnostics) -> Result<(), CliError>
         universe.galaxy_encounters().len()
     );
     println!("  Known regions: {}", universe.galaxy_regions().count());
+    Ok(())
+}
+
+fn list_rogue_planets(args: RoguePlanetsArgs, diagnostics: &Diagnostics) -> Result<(), CliError> {
+    let universe = Universe::load(&args.state)?;
+    diagnostics.emit("state_loaded", &universe, Some(&args.state));
+    let mut found = false;
+    for (region, planet) in universe.rogue_planets().filter(|(region, _)| {
+        args.galaxy.is_none_or(|id| region.galaxy_id() == id)
+            && args
+                .region
+                .is_none_or(|coordinate| region.coordinate() == coordinate)
+    }) {
+        found = true;
+        let [x, y, z] = planet.position().meters();
+        let ejection = planet.rogue_trajectory().map_or_else(
+            || "ejection time unavailable".to_owned(),
+            |trajectory| format!("ejected at {}", format_cosmic_time(trajectory.ejected_at())),
+        );
+        println!(
+            "{}  {}  birth region {}  birth system {}  {ejection}  [{x:.3e}, {y:.3e}, {z:.3e}] m",
+            planet.id(),
+            region.galaxy_id(),
+            region.coordinate(),
+            planet.system_id(),
+        );
+    }
+    if !found {
+        println!("No rogue planets in the selected materialized regions.");
+    }
     Ok(())
 }
 
@@ -1412,8 +1459,13 @@ fn print_object(object: ObjectRef<'_>, objects: &ObjectRegistry, universe: &Univ
             let [x, y, z] = planet.position().meters();
             let [vx, vy, vz] = planet.velocity().meters_per_second();
             println!("PLANET {}", planet.id());
-            println!("  System: {}", planet.system_id());
-            println!("  Star: {}", planet.star_id());
+            if planet.status() == PlanetStatus::Unbound {
+                println!("  Birth system: {}", planet.system_id());
+                println!("  Birth star: {}", planet.star_id());
+            } else {
+                println!("  System: {}", planet.system_id());
+                println!("  Star: {}", planet.star_id());
+            }
             print_system_ancestry(objects, planet.system_id());
             println!("  Mass: {:.6} Earth masses", planet.mass().earth_masses());
             println!("  Radius: {:.3} km", planet.radius().meters() / 1_000.0);
@@ -1423,6 +1475,25 @@ fn print_object(object: ObjectRef<'_>, objects: &ObjectRegistry, universe: &Univ
                 "  Modeled atmosphere loss: {:.1}%",
                 planet.atmosphere_loss_fraction() * 100.0
             );
+            if planet.status() == PlanetStatus::Unbound {
+                println!("  Status: Unbound (rogue planet)");
+                if let Some(trajectory) = planet.rogue_trajectory() {
+                    let at = trajectory.ejected_at();
+                    let [lx, ly, lz] = trajectory.launch_position().meters();
+                    println!(
+                        "  Ejected at: {} ({} s)",
+                        format_cosmic_time(at),
+                        at.seconds()
+                    );
+                    println!("  Trajectory: ballistic drift in the birth galaxy frame");
+                    println!("  Launch position: [{lx:.3e}, {ly:.3e}, {lz:.3e}] m");
+                } else {
+                    println!("  Trajectory: unavailable in this checkpoint");
+                }
+                println!("  Position: [{x:.3e}, {y:.3e}, {z:.3e}] m");
+                println!("  Velocity: [{vx:.3e}, {vy:.3e}, {vz:.3e}] m/s");
+                return;
+            }
             println!(
                 "  Equilibrium temperature: {:.2} K",
                 planet.equilibrium_temperature().kelvin()

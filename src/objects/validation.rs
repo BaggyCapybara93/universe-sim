@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use super::{ObjectError, ObjectRegistry, planetary};
+use super::{ObjectError, ObjectRegistry, PlanetStatus, planetary};
 
 impl ObjectRegistry {
     pub fn validate(&self) -> Result<(), ObjectError> {
@@ -329,6 +329,20 @@ impl ObjectRegistry {
                 return Err(ObjectError(format!(
                     "{} has inconsistent child relationship for {planet_id}",
                     planet.system_id
+                )));
+            }
+            if !(0.0..1.0).contains(&planet.initial_eccentricity) {
+                return Err(ObjectError(format!(
+                    "{planet_id} has invalid initial eccentricity"
+                )));
+            }
+            if let Some(trajectory) = planet.rogue_trajectory()
+                && (planet.status != PlanetStatus::Unbound
+                    || trajectory.ejected_at() < planet.formed_at
+                    || trajectory.launch_velocity() != planet.velocity)
+            {
+                return Err(ObjectError(format!(
+                    "{planet_id} has an inconsistent rogue trajectory"
                 )));
             }
         }

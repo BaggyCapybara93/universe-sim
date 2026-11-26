@@ -365,12 +365,39 @@ Older states use their saved current atmosphere as the birth classification
 and retain any larger previously recorded loss, because an earlier atmosphere
 cannot be recovered.
 
+## Rogue planets
+
+Planets that become unbound during stellar mass loss or disruption drift at
+constant velocity in their birth galaxy's coordinate frame. The launch state
+uses the stellar event's exact time, the modeled system position and velocity,
+and the planet's secular reference orbit around its pre-event host mass.
+Stellar impact thresholds use that same reference orbit. A disk that matures
+before an ejection can form planets during the same advancement batch.
+
+```console
+cargo run -- rogue-planets --state universe.state
+cargo run -- rogue-planets --state universe.state --galaxy G-123 --region 0,0,0
+cargo run -- inspect --state universe.state --galaxy G-123 --region 0,0,0 P-456
+```
+
+The list covers materialized birth regions. Inspection shows the original star
+and system, ejection time, launch position, and current position and velocity.
+Moons continue orbiting their rogue planet in this model. The former star stops
+driving the planet's migration, scattering, heating, and atmospheric erosion
+after ejection.
+
+State format 21 stores launch states for the primary origin. Other materialized
+regions reconstruct them through the existing deterministic replay. Previously
+unbound planets stored in older checkpoints retain their saved position and
+appear with an unavailable trajectory. For still-bound planets from those
+checkpoints, the last saved eccentricity seeds the ejection reference orbit.
+
 ## Current boundaries
 
 - The configuration reader supports the settings demonstrated in
   `cosmos.toml`. It is deliberately not a complete TOML implementation.
 - State files carry explicit format, simulation, generation, and RNG versions.
-  The earlier clock-only version 1 and object versions 2 through 18 are migrated;
+  The earlier clock-only version 1 and object versions 2 through 20 are migrated;
   unknown versions are rejected rather than silently misinterpreted.
 - Galactic populations use disk, bulge, and halo spatial/velocity profiles,
   correlated age and metallicity, a broken-power-law stellar mass function,
@@ -398,8 +425,8 @@ cannot be recovered.
   hydrodynamics solver.
 - Stellar expansion, explosive collapse, and rapid mass loss dynamically
   irradiate, destroy, or unbind planets. Those outcomes are attached to the
-  triggering event, persisted as planet status, and stop destroyed or unbound
-  planets from being propagated as stable Kepler orbits.
+  triggering event and persisted as planet status. Newly unbound planets switch
+  to ballistic drift.
 - Every generated region contains persistent diffuse and molecular gas clouds
   with independent mass and six-component composition. The initial mixture
   varies with galaxy morphology. At deterministic collapse intervals, a fixed

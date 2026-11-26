@@ -228,7 +228,7 @@ fn modeled_luminosity(
     )
 }
 
-fn modeled_orbit_au(planet: &Planet, at: u128) -> f64 {
+pub(super) fn modeled_orbit_au(planet: &Planet, at: u128) -> f64 {
     let years = at.saturating_sub(planet.formed_at.seconds()) as f64 / SECONDS_PER_YEAR as f64;
     (planet.initial_orbital_radius.astronomical_units() + planet.migration_rate_au_per_year * years)
         .clamp(0.03, 10_000.0)
@@ -342,6 +342,7 @@ pub(super) fn generate_planet(
         bulk_composition,
         formed_at,
         initial_orbital_radius: orbital_radius,
+        initial_eccentricity: orbital_elements.eccentricity(),
         migration_rate_au_per_year: super::random_signed(&mut rng) * 2.0e-10,
         scattering_count: 0,
         orbital_radius,
@@ -349,6 +350,7 @@ pub(super) fn generate_planet(
         velocity,
         orbital_elements,
         status: PlanetStatus::Stable,
+        rogue_trajectory: None,
     })
 }
 

@@ -29,8 +29,8 @@ pub use objects::{
     DynamicsMode, Galaxy, GalaxyCatalogEntry, GalaxyMorphology, GasCloud, GasCloudKind,
     HabitableZoneHistory, HabitableZoneWindow, Moon, MoonFormationHistory, MoonOrigin,
     ObjectCounts, ObjectId, ObjectRef, ObjectRegistry, Planet, PlanetAtmosphere, PlanetImpact,
-    PlanetImpactKind, PlanetStatus, PlanetaryComposition, ProtoplanetaryDisk, Star, StarCluster,
-    StarSystem, StellarInteractionKind, StellarStage,
+    PlanetImpactKind, PlanetStatus, PlanetaryComposition, ProtoplanetaryDisk, RogueTrajectory,
+    Star, StarCluster, StarSystem, StellarInteractionKind, StellarStage,
 };
 pub use orbital::{
     GravityBody, LocalF32GravityBody, LocalF32OrbitState, OrbitalElements, leapfrog_step,

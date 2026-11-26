@@ -69,6 +69,8 @@ impl Length {
 pub struct Temperature(f64);
 
 impl Temperature {
+    pub(crate) const ZERO: Self = Self(0.0);
+
     pub fn from_kelvin(value: f64) -> Result<Self, UnitError> {
         validate_nonnegative_finite("temperature", value).map(Self)
     }

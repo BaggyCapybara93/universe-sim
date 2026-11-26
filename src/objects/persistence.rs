@@ -13,8 +13,8 @@ use crate::units::{Angle, Length, Luminosity, Mass, Position, Temperature, Veloc
 use super::{
     Asteroid, AsteroidBelt, CloudShock, Comet, CometCloud, DebrisDisk, GalacticComponent, Galaxy,
     GasCloud, GasCloudKind, Moon, MoonFormationHistory, MoonOrigin, ObjectError, ObjectRegistry,
-    Planet, PlanetAtmosphere, PlanetStatus, PlanetaryComposition, ProtoplanetaryDisk, Star,
-    StarCluster, StarSystem, StellarStage,
+    Planet, PlanetAtmosphere, PlanetStatus, PlanetaryComposition, ProtoplanetaryDisk,
+    RogueTrajectory, Star, StarCluster, StarSystem, StellarStage,
 };
 
 impl ObjectRegistry {
@@ -165,7 +165,7 @@ impl ObjectRegistry {
             let [vx, vy, vz] = planet.velocity.meters_per_second();
             writeln!(
                 output,
-                "P|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                "P|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
                 planet.id.value(),
                 planet.system_id.value(),
                 planet.star_id.value(),
@@ -204,6 +204,8 @@ impl ObjectRegistry {
                 float_bits(planet.migration_rate_au_per_year),
                 planet.scattering_count,
                 planet.birth_atmosphere.code(),
+                float_bits(planet.initial_eccentricity),
+                encode_rogue_trajectory(planet.rogue_trajectory()),
             )
             .expect("writing to a String cannot fail");
         }
@@ -666,9 +668,9 @@ impl ObjectRegistry {
                     super::insert_unique(&mut registry.stars, star.id, star, "star")?;
                 }
                 Some("P") => {
-                    if !matches!(fields.len(), 12 | 19 | 20 | 23 | 30 | 33 | 34) {
+                    if !matches!(fields.len(), 12 | 19 | 20 | 23 | 30 | 33 | 34 | 36) {
                         return Err(ObjectError(format!(
-                            "planet record has {} fields; expected 12, 19, 20, 23, 30, 33, or 34",
+                            "planet record has {} fields; expected 12, 19, 20, 23, 30, 33, 34, or 36",
                             fields.len()
                         )));
                     }
@@ -699,7 +701,7 @@ impl ObjectRegistry {
                         )?
                     };
                     let mass = Mass::from_kilograms(parse_float_bits(fields[4], "planet mass")?)?;
-                    let has_planetary_state = matches!(fields.len(), 30 | 33 | 34);
+                    let has_planetary_state = fields.len() >= 30;
                     let has_migration_state = fields.len() >= 33;
                     let atmosphere = if has_planetary_state || fields.len() == 23 {
                         PlanetAtmosphere::parse_code(fields[22])?
@@ -719,7 +721,7 @@ impl ObjectRegistry {
                             ))?
                         },
                         atmosphere,
-                        birth_atmosphere: if fields.len() == 34 {
+                        birth_atmosphere: if fields.len() >= 34 {
                             PlanetAtmosphere::parse_code(fields[33])?
                         } else {
                             atmosphere
@@ -773,6 +775,11 @@ impl ObjectRegistry {
                         } else {
                             0.0
                         },
+                        initial_eccentricity: if fields.len() == 36 {
+                            parse_float_bits(fields[34], "initial planet eccentricity")?
+                        } else {
+                            orbital_elements.eccentricity()
+                        },
                         scattering_count: if has_migration_state {
                             parse_number(fields[32], "planet scattering count")?
                         } else {
@@ -782,10 +789,15 @@ impl ObjectRegistry {
                         position: parse_position(&fields[6..9])?,
                         velocity: parse_velocity(&fields[9..12])?,
                         orbital_elements,
-                        status: if matches!(fields.len(), 20 | 23 | 30 | 33 | 34) {
+                        status: if fields.len() >= 20 {
                             PlanetStatus::parse_code(fields[19])?
                         } else {
                             PlanetStatus::Stable
+                        },
+                        rogue_trajectory: if fields.len() == 36 && fields[35] != "-" {
+                            Some(Box::new(parse_rogue_trajectory(fields[35])?))
+                        } else {
+                            None
                         },
                     };
                     super::insert_unique(&mut registry.planets, planet.id, planet, "planet")?;
@@ -1177,6 +1189,39 @@ where
     value
         .parse()
         .map_err(|_| ObjectError(format!("invalid {field}")))
+}
+
+fn encode_rogue_trajectory(trajectory: Option<&RogueTrajectory>) -> std::borrow::Cow<'static, str> {
+    let Some(trajectory) = trajectory else {
+        return "-".into();
+    };
+    let [x, y, z] = trajectory.launch_position.meters();
+    let [vx, vy, vz] = trajectory.launch_velocity.meters_per_second();
+    format!(
+        "{},{},{},{},{},{},{}",
+        trajectory.ejected_at.seconds(),
+        float_bits(x),
+        float_bits(y),
+        float_bits(z),
+        float_bits(vx),
+        float_bits(vy),
+        float_bits(vz),
+    )
+    .into()
+}
+
+fn parse_rogue_trajectory(value: &str) -> Result<RogueTrajectory, ObjectError> {
+    let fields: Vec<_> = value.split(',').collect();
+    if fields.len() != 7 {
+        return Err(ObjectError(
+            "rogue trajectory must contain seven fields".to_owned(),
+        ));
+    }
+    Ok(RogueTrajectory {
+        ejected_at: SimDuration::from_seconds(parse_number(fields[0], "planet ejection time")?),
+        launch_position: parse_position(&fields[1..4])?,
+        launch_velocity: parse_velocity(&fields[4..7])?,
+    })
 }
 
 fn parse_position(fields: &[&str]) -> Result<Position, ObjectError> {

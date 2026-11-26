@@ -1133,6 +1133,7 @@ pub struct Planet {
     pub(super) bulk_composition: PlanetaryComposition,
     pub(super) formed_at: SimDuration,
     pub(super) initial_orbital_radius: Length,
+    pub(super) initial_eccentricity: f64,
     pub(super) migration_rate_au_per_year: f64,
     pub(super) scattering_count: u32,
     pub(super) orbital_radius: Length,
@@ -1140,6 +1141,39 @@ pub struct Planet {
     pub(super) velocity: Velocity,
     pub(super) orbital_elements: OrbitalElements,
     pub(super) status: PlanetStatus,
+    pub(super) rogue_trajectory: Option<Box<RogueTrajectory>>,
+}
+
+/// The launch state for ballistic motion in the planet's original galaxy frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RogueTrajectory {
+    pub(super) ejected_at: SimDuration,
+    pub(super) launch_position: Position,
+    pub(super) launch_velocity: Velocity,
+}
+
+impl RogueTrajectory {
+    pub const fn ejected_at(self) -> SimDuration {
+        self.ejected_at
+    }
+
+    pub const fn launch_position(self) -> Position {
+        self.launch_position
+    }
+
+    pub const fn launch_velocity(self) -> Velocity {
+        self.launch_velocity
+    }
+
+    pub(super) fn position_at(
+        self,
+        elapsed: SimDuration,
+    ) -> Result<Position, crate::units::UnitError> {
+        let seconds = elapsed.seconds().saturating_sub(self.ejected_at.seconds()) as f64;
+        let [x, y, z] = self.launch_position.meters();
+        let [vx, vy, vz] = self.launch_velocity.meters_per_second();
+        Position::from_meters(x + vx * seconds, y + vy * seconds, z + vz * seconds)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1267,6 +1301,11 @@ impl Planet {
 
     pub const fn status(&self) -> PlanetStatus {
         self.status
+    }
+
+    /// Unbound planets in older checkpoints may lack a recorded launch state.
+    pub fn rogue_trajectory(&self) -> Option<&RogueTrajectory> {
+        self.rogue_trajectory.as_deref()
     }
 }
 

@@ -47,6 +47,8 @@ Implemented in the current deterministic planetary-system model:
 - [x] Model tidal evolution, orbital migration, and planet-planet scattering.
 - [x] Derive planetary bulk composition from the host system's formation
   material.
+- [x] Track planets unbound by stellar events as rogues with persistent
+  ballistic trajectories, original system ancestry, and CLI discovery.
 
 ## Scale and simulation fidelity
 

@@ -11,12 +11,16 @@ use crate::units::{Length, METERS_PER_ASTRONOMICAL_UNIT, Mass, Position, Tempera
 
 use super::{
     Moon, ObjectError, ObjectRegistry, Planet, PlanetImpact, PlanetImpactKind, PlanetStatus,
-    StarSystem, StellarInteractionKind, StellarStage, StellarTransition,
+    RogueTrajectory, StarCluster, StarSystem, StellarInteractionKind, StellarStage,
+    StellarTransition,
 };
 
 impl ObjectRegistry {
     pub(crate) fn refresh_planet_atmospheres(&mut self, elapsed: SimDuration) {
         for planet in self.planets.values_mut() {
+            if planet.status == PlanetStatus::Unbound {
+                continue;
+            }
             if let Some(star) = self.stars.get(&planet.star_id) {
                 planet.atmosphere_loss_fraction = planet.atmosphere_loss_fraction.max(
                     super::planetary::modeled_atmosphere_loss_fraction(planet, star, elapsed),
@@ -203,7 +207,7 @@ impl ObjectRegistry {
             self.apply_supernova_shock(primary_id, at, total)
                 .map_err(|_| TimeError::Overflow)?;
         }
-        let impacts = self.apply_stellar_impacts(primary_id, old_mass, retained, stage);
+        let impacts = self.apply_stellar_impacts(primary_id, old_mass, retained, stage, at)?;
         Ok(StellarTransition {
             tick: super::tick_at_or_after(at, tick_duration)?,
             star_id: primary_id,
@@ -219,6 +223,9 @@ impl ObjectRegistry {
     pub(crate) fn refresh_planet_temperatures(&mut self) -> Result<(), TimeError> {
         let mut updates = Vec::new();
         for planet in self.planets.values() {
+            if planet.status == PlanetStatus::Unbound {
+                continue;
+            }
             let Some(star) = self.stars.get(&planet.star_id) else {
                 continue;
             };
@@ -249,6 +256,7 @@ impl ObjectRegistry {
         &mut self,
         star_id: StarId,
         stage: StellarStage,
+        at: SimDuration,
     ) -> Vec<PlanetImpact> {
         let Some(star) = self.stars.get(&star_id) else {
             return Vec::new();
@@ -257,16 +265,16 @@ impl ObjectRegistry {
             * super::SOLAR_RADIUS_METERS
             / METERS_PER_ASTRONOMICAL_UNIT;
         let mut impacts = Vec::new();
-        for planet in self
-            .planets
-            .values_mut()
-            .filter(|planet| planet.star_id == star_id && planet.status != PlanetStatus::Destroyed)
-        {
-            let periapsis_au = planet
-                .orbital_elements
-                .semi_major_axis()
-                .astronomical_units()
-                * (1.0 - planet.orbital_elements.eccentricity());
+        for planet in self.planets.values_mut().filter(|planet| {
+            planet.star_id == star_id
+                && planet.formed_at <= at
+                && !matches!(
+                    planet.status,
+                    PlanetStatus::Destroyed | PlanetStatus::Unbound
+                )
+        }) {
+            let periapsis_au = super::planetary::modeled_orbit_au(planet, at.seconds())
+                * (1.0 - planet.initial_eccentricity);
             if periapsis_au <= collision_radius_au {
                 planet.status = PlanetStatus::Destroyed;
                 impacts.push(PlanetImpact {
@@ -504,7 +512,8 @@ impl ObjectRegistry {
                     accretor_mass,
                     Mass::from_solar_masses(0.0).map_err(|_| TimeError::Overflow)?,
                     StellarStage::Disrupted,
-                );
+                    elapsed,
+                )?;
                 outcomes.push(StellarTransition {
                     tick,
                     star_id: accretor_id,
@@ -526,7 +535,8 @@ impl ObjectRegistry {
         previous_mass: Mass,
         current_mass: Mass,
         stage: StellarStage,
-    ) -> Vec<PlanetImpact> {
+        at: SimDuration,
+    ) -> Result<Vec<PlanetImpact>, TimeError> {
         let retained_mass = current_mass.kilograms() / previous_mass.kilograms();
         let mut impacts = Vec::new();
         for planet in self
@@ -534,17 +544,16 @@ impl ObjectRegistry {
             .values_mut()
             .filter(|planet| planet.star_id == star_id)
         {
-            if matches!(
-                planet.status,
-                PlanetStatus::Unbound | PlanetStatus::Destroyed
-            ) {
+            if planet.formed_at > at
+                || matches!(
+                    planet.status,
+                    PlanetStatus::Unbound | PlanetStatus::Destroyed
+                )
+            {
                 continue;
             }
-            let periapsis_au = planet
-                .orbital_elements
-                .semi_major_axis()
-                .astronomical_units()
-                * (1.0 - planet.orbital_elements.eccentricity());
+            let orbit_au = super::planetary::modeled_orbit_au(planet, at.seconds());
+            let periapsis_au = orbit_au * (1.0 - planet.initial_eccentricity);
             let outcome = match stage {
                 StellarStage::AsymptoticGiantBranch if periapsis_au <= 2.0 => {
                     Some(PlanetImpactKind::Destroyed)
@@ -599,13 +608,56 @@ impl ObjectRegistry {
             if planet.status == new_status {
                 continue;
             }
+            if kind == PlanetImpactKind::Unbound {
+                let system = &self.star_systems[&planet.system_id];
+                let origin = if let Some(cluster_id) = system.cluster_id {
+                    member_position_at(&self.star_clusters[&cluster_id], system.id, at)
+                        .map_err(|_| TimeError::Overflow)?
+                } else {
+                    system.position
+                };
+                // Use the secular reference orbit at the event, independent of prior
+                // orbit updates and of the selected propagation backend.
+                let axis =
+                    Length::from_astronomical_units(orbit_au).map_err(|_| TimeError::Overflow)?;
+                let orbit = planet
+                    .orbital_elements
+                    .with_semi_major_axis(axis)
+                    .and_then(|orbit| orbit.with_eccentricity(planet.initial_eccentricity))
+                    .map_err(|_| TimeError::Overflow)?;
+                let (position, velocity) =
+                    propagate_kepler(orbit, previous_mass, at, origin, system.velocity)
+                        .map_err(|_| TimeError::Overflow)?;
+                planet.rogue_trajectory = Some(Box::new(RogueTrajectory {
+                    ejected_at: at,
+                    launch_position: position,
+                    launch_velocity: velocity,
+                }));
+                planet.position = position;
+                planet.velocity = velocity;
+                planet.orbital_radius = orbit.semi_major_axis();
+                planet.orbital_elements = orbit;
+                planet.in_habitable_zone = false;
+                planet.equilibrium_temperature = Temperature::ZERO;
+                planet.atmosphere_loss_fraction = planet.atmosphere_loss_fraction.max(
+                    super::planetary::modeled_atmosphere_loss_fraction(
+                        planet,
+                        &self.stars[&star_id],
+                        at,
+                    ),
+                );
+                planet.atmosphere = super::planetary::atmosphere_after_loss(
+                    planet.birth_atmosphere,
+                    planet.atmosphere_loss_fraction,
+                );
+            }
             planet.status = new_status;
             impacts.push(PlanetImpact {
                 planet_id: planet.id,
                 kind,
             });
         }
-        impacts
+        Ok(impacts)
     }
 
     pub(crate) fn advance_orbits_to(&mut self, elapsed: SimDuration) -> Result<(), ObjectError> {
@@ -768,15 +820,20 @@ impl ObjectRegistry {
             planet.position = position;
             planet.velocity = velocity;
         }
+        for planet in self.planets.values_mut() {
+            if let Some(trajectory) = planet.rogue_trajectory() {
+                planet.position = trajectory.position_at(elapsed)?;
+            }
+        }
         let moons: Vec<_> = self
             .moons
             .values()
             .filter_map(|moon| {
                 let planet = self.planets.get(&moon.planet_id)?;
-                (!matches!(
+                (matches!(
                     planet.status,
-                    PlanetStatus::Unbound | PlanetStatus::Destroyed
-                ))
+                    PlanetStatus::Stable | PlanetStatus::Irradiated
+                ) || planet.rogue_trajectory.is_some())
                 .then_some((moon, planet.position, planet.velocity, planet.mass))
             })
             .collect();
@@ -964,12 +1021,8 @@ impl ObjectRegistry {
     fn evolve_cluster_positions_to(&mut self, elapsed: SimDuration) -> Result<(), ObjectError> {
         let mut updates = Vec::with_capacity(self.star_systems.len());
         for cluster in self.star_clusters.values() {
-            let [cx, cy, cz] = cluster.position.meters();
             for &system_id in &cluster.system_ids {
-                let [dx, dy, dz] = cluster
-                    .member_offset_at(system_id, elapsed)
-                    .expect("cluster lists member system");
-                let position = Position::from_meters(cx + dx, cy + dy, cz + dz)?;
+                let position = member_position_at(cluster, system_id, elapsed)?;
                 updates.push((system_id, position));
             }
         }
@@ -988,11 +1041,10 @@ impl ObjectRegistry {
 
     fn evolve_planetary_systems(&mut self, elapsed: SimDuration) -> Result<(), ObjectError> {
         for planet in self.planets.values_mut() {
-            let age_seconds = elapsed.seconds().saturating_sub(planet.formed_at.seconds()) as f64;
-            let age_years = age_seconds / SECONDS_PER_YEAR as f64;
-            let migrated_au = (planet.initial_orbital_radius.astronomical_units()
-                + planet.migration_rate_au_per_year * age_years)
-                .clamp(0.03, 10_000.0);
+            if planet.status == PlanetStatus::Unbound {
+                continue;
+            }
+            let migrated_au = super::planetary::modeled_orbit_au(planet, elapsed.seconds());
             planet.orbital_elements = planet
                 .orbital_elements
                 .with_semi_major_axis(Length::from_astronomical_units(migrated_au)?)?;
@@ -1010,7 +1062,14 @@ impl ObjectRegistry {
         let system_ids: Vec<_> = self.star_systems.keys().copied().collect();
         for system_id in system_ids {
             let mut ids = self.star_systems[&system_id].planet_ids.clone();
-            ids.retain(|id| self.planets.contains_key(id));
+            ids.retain(|id| {
+                self.planets.get(id).is_some_and(|planet| {
+                    matches!(
+                        planet.status,
+                        PlanetStatus::Stable | PlanetStatus::Irradiated
+                    )
+                })
+            });
             ids.sort_by(|left, right| {
                 self.planets[left]
                     .orbital_radius
@@ -1067,7 +1126,11 @@ impl ObjectRegistry {
                 .orbital_elements
                 .with_semi_major_axis(Length::from_meters(target_axis)?)?;
             moon.orbital_radius = Length::from_meters(target_axis)?;
-            if let Some(star) = self.stars.get(&planet.star_id) {
+            if planet.status == PlanetStatus::Unbound {
+                if planet.rogue_trajectory.is_some() {
+                    moon.equilibrium_temperature = Temperature::ZERO;
+                }
+            } else if let Some(star) = self.stars.get(&planet.star_id) {
                 moon.equilibrium_temperature =
                     Temperature::from_kelvin(super::planetary::equilibrium_temperature_kelvin(
                         star.luminosity,
@@ -1280,6 +1343,18 @@ impl ObjectRegistry {
         }
         Ok(true)
     }
+}
+
+fn member_position_at(
+    cluster: &StarCluster,
+    system_id: StarSystemId,
+    elapsed: SimDuration,
+) -> Result<Position, crate::units::UnitError> {
+    let [cx, cy, cz] = cluster.position.meters();
+    let [dx, dy, dz] = cluster
+        .member_offset_at(system_id, elapsed)
+        .expect("cluster lists member system");
+    Position::from_meters(cx + dx, cy + dy, cz + dz)
 }
 
 fn is_compact(stage: StellarStage) -> bool {

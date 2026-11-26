@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BinaryHeap};
 use rayon::prelude::*;
 
 use crate::chemistry::GasComposition;
+use crate::config::GenerationConfig;
 use crate::id::StarId;
 use crate::rng::{StableRng, derive_object_seed};
 use crate::time::{SECONDS_PER_YEAR, SimDuration, TimeError};
@@ -499,10 +500,30 @@ impl ObjectRegistry {
         Ok(next.map(SimDuration::from_seconds))
     }
 
+    #[cfg(test)]
     pub(crate) fn advance_stars_to(
         &mut self,
         elapsed: SimDuration,
         tick_duration: SimDuration,
+    ) -> Result<Vec<StellarTransition>, TimeError> {
+        self.advance_stellar_events_to(elapsed, tick_duration, None)
+    }
+
+    pub(crate) fn advance_stars_with_planet_formation_to(
+        &mut self,
+        elapsed: SimDuration,
+        tick_duration: SimDuration,
+        seed: u64,
+        config: GenerationConfig,
+    ) -> Result<Vec<StellarTransition>, TimeError> {
+        self.advance_stellar_events_to(elapsed, tick_duration, Some((seed, config)))
+    }
+
+    fn advance_stellar_events_to(
+        &mut self,
+        elapsed: SimDuration,
+        tick_duration: SimDuration,
+        planet_formation: Option<(u64, GenerationConfig)>,
     ) -> Result<Vec<StellarTransition>, TimeError> {
         let mut scheduled = BinaryHeap::new();
         let stars: Vec<_> = self.stars.values().collect();
@@ -541,10 +562,20 @@ impl ObjectRegistry {
                 if self.compact_merger_at(primary_id, companion_id)? != Some(seconds) {
                     continue;
                 }
+                let event_time = SimDuration::from_seconds(seconds);
+                if let Some((seed, config)) = planet_formation {
+                    self.advance_planetary_formation_in(
+                        self.stars[&primary_id].system_id,
+                        seed,
+                        config,
+                        event_time,
+                    )
+                    .map_err(|_| TimeError::Overflow)?;
+                }
                 transitions.push(self.resolve_compact_merger(
                     primary_id,
                     companion_id,
-                    SimDuration::from_seconds(seconds),
+                    event_time,
                     tick_duration,
                 )?);
                 if let Some(system) = self
@@ -571,7 +602,7 @@ impl ObjectRegistry {
             else {
                 break;
             };
-            let Some(star) = self.stars.get_mut(&star_id) else {
+            let Some(star) = self.stars.get(&star_id) else {
                 continue;
             };
             if star.formed_at.seconds() != birth_seconds
@@ -582,6 +613,12 @@ impl ObjectRegistry {
             }
             let event_time = SimDuration::from_seconds(seconds);
             let tick = tick_at_or_after(event_time, tick_duration)?;
+            if let Some((seed, config)) = planet_formation {
+                // A disk that matured before the transition can already have planets to eject.
+                self.advance_planetary_formation_in(star.system_id, seed, config, event_time)
+                    .map_err(|_| TimeError::Overflow)?;
+            }
+            let star = self.stars.get_mut(&star_id).expect("scheduled star exists");
             let from = star.stage;
             let previous_mass = star.current_mass;
             star.stage = stage;
@@ -629,8 +666,9 @@ impl ObjectRegistry {
                 self.apply_supernova_shock(star_id, event_time, ejecta_solar_masses)
                     .map_err(|_| TimeError::Overflow)?;
             }
-            let collision_impacts = self.apply_direct_planet_collisions(star_id, stage);
-            let impacts = self.apply_stellar_impacts(star_id, previous_mass, mass, stage);
+            let collision_impacts = self.apply_direct_planet_collisions(star_id, stage, event_time);
+            let impacts =
+                self.apply_stellar_impacts(star_id, previous_mass, mass, stage, event_time)?;
             transitions.push(StellarTransition {
                 tick,
                 star_id,
