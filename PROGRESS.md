@@ -40,6 +40,9 @@
   dispatch-workgroup limits while preserving result order. The limit arithmetic
   is covered independently of hardware; actual multi-chunk device execution
   still requires an adapter.
+- Added a boundary conversion test for mapping the local-frame `f32` GPU result
+  back into the existing global SI position and velocity. The test permits
+  only a tight `1e-12` AU/AU-year round-trip tolerance.
 - Added a normalized CPU `f32` leapfrog stepper for local N-body systems. Its
   two-body stability check runs 1,000 years at 128 steps per year; energy,
   angular momentum, and orbital radius remain within documented bounds.

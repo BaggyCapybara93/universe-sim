@@ -636,6 +636,35 @@ mod tests {
     use crate::units::{KILOGRAMS_PER_EARTH_MASS, KILOGRAMS_PER_SOLAR_MASS};
 
     #[test]
+    fn local_f32_state_translation_restores_the_host_frame_in_si_units() {
+        let au = crate::units::METERS_PER_ASTRONOMICAL_UNIT;
+        let seconds_per_year = SECONDS_PER_YEAR as f64;
+        let origin = Position::from_meters(10.0 * au, -20.0 * au, 30.0 * au).unwrap();
+        let origin_velocity = Velocity::from_meters_per_second(
+            1.0 * au / seconds_per_year,
+            -2.0 * au / seconds_per_year,
+            0.5 * au / seconds_per_year,
+        )
+        .unwrap();
+        let local = LocalF32OrbitState {
+            position_au: [0.25, -0.5, 1.0],
+            velocity_au_per_year: [0.75, 1.25, -0.25],
+        };
+
+        let (position, velocity) = local.translated_to_si(origin, origin_velocity).unwrap();
+        let position_au = position.meters().map(|meters| meters / au);
+        let velocity_au_per_year = velocity
+            .meters_per_second()
+            .map(|meters_per_second| meters_per_second * seconds_per_year / au);
+        for (actual, expected) in position_au.into_iter().zip([10.25, -20.5, 31.0]) {
+            assert!((actual - expected).abs() < 1.0e-12);
+        }
+        for (actual, expected) in velocity_au_per_year.into_iter().zip([1.75, -0.75, 0.25]) {
+            assert!((actual - expected).abs() < 1.0e-12);
+        }
+    }
+
+    #[test]
     fn circular_kepler_orbit_returns_near_its_start_after_one_year() {
         let elements = OrbitalElements::new(
             Length::from_astronomical_units(1.0).unwrap(),
