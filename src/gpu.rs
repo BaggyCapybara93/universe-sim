@@ -7,6 +7,7 @@
 
 use std::error::Error;
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 
 use wgpu::util::DeviceExt;
@@ -39,6 +40,7 @@ pub struct GpuKeplerBackend {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::ComputePipeline,
+    dispatched_orbits: AtomicU64,
 }
 
 impl GpuKeplerBackend {
@@ -80,12 +82,18 @@ impl GpuKeplerBackend {
             device,
             queue,
             pipeline,
+            dispatched_orbits: AtomicU64::new(0),
         })
     }
 
     /// Returns the selected adapter details for diagnostics and benchmarks.
     pub const fn adapter_info(&self) -> &wgpu::AdapterInfo {
         &self.adapter_info
+    }
+
+    /// Returns the number of orbit records successfully submitted to the GPU.
+    pub fn dispatched_orbits(&self) -> u64 {
+        self.dispatched_orbits.load(Ordering::Relaxed)
     }
 
     /// Executes an independent-orbit batch on this backend's adapter.
@@ -103,6 +111,8 @@ impl GpuKeplerBackend {
         let mut results = Vec::with_capacity(requests.len());
         for batch in requests.chunks(max_batch_size) {
             results.extend(self.propagate_batch_chunk(batch)?);
+            self.dispatched_orbits
+                .fetch_add(batch.len() as u64, Ordering::Relaxed);
         }
         Ok(results)
     }

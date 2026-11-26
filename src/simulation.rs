@@ -1799,6 +1799,7 @@ mod tests {
             &backend,
         )
         .unwrap();
+        assert!(backend.dispatched_orbits() > 0);
 
         let cpu_planet = cpu.objects().planets().next().unwrap();
         let gpu_planet = gpu.objects().planet(cpu_planet.id()).unwrap();

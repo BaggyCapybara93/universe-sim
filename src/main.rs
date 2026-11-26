@@ -138,7 +138,7 @@ struct SimulateArgs {
     )]
     galaxies_at_once: NonZeroUsize,
 
-    /// Compute independent planet orbit batches with the optional wgpu backend.
+    /// Compute independent Kepler orbit batches with the optional wgpu backend.
     #[cfg(feature = "gpu")]
     #[arg(long, value_enum, default_value_t = ComputeBackend::Cpu)]
     backend: ComputeBackend,
@@ -540,7 +540,14 @@ fn advance_for_cli(
     let first_new_event = universe.events().len();
     #[cfg(feature = "gpu")]
     if let Some(backend) = gpu_backend {
+        let gpu_orbits_before = backend.dispatched_orbits();
         universe.advance_ticks_bounded_with_gpu(ticks, galaxies_at_once, backend)?;
+        let gpu_orbits = backend.dispatched_orbits() - gpu_orbits_before;
+        if gpu_orbits == 0 {
+            println!("wgpu dispatched no independent Kepler orbits in this batch");
+        } else {
+            println!("wgpu propagated {gpu_orbits} independent Kepler orbits");
+        }
     } else {
         universe.advance_ticks_bounded(ticks, galaxies_at_once)?;
     }

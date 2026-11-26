@@ -509,6 +509,11 @@ fn wgpu_simulation_uses_an_adapter_or_leaves_the_checkpoint_untouched() {
         "wgpu",
     ]);
     if simulated.status.success() {
+        assert!(
+            text(&simulated.stdout).contains("wgpu propagated"),
+            "{}",
+            text(&simulated.stdout)
+        );
         let checkpoint = fs::read_to_string(&state).unwrap();
         assert!(checkpoint.lines().any(|line| line == "tick=1"));
     } else {

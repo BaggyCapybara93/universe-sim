@@ -795,12 +795,37 @@ impl ObjectRegistry {
             )?;
             Ok((moon.id, position, velocity))
         };
-        let moon_updates: Result<Vec<_>, ObjectError> =
+        let moon_updates: Result<Vec<_>, ObjectError> = {
+            #[cfg(feature = "gpu")]
+            if let Some(backend) = gpu_backend {
+                let requests: Vec<_> = moons
+                    .iter()
+                    .map(|(moon, _, _, planet_mass)| (moon.orbital_elements, *planet_mass, elapsed))
+                    .collect();
+                let states = backend
+                    .propagate_batch(&requests)
+                    .map_err(|error| ObjectError(error.to_string()))?;
+                moons
+                    .iter()
+                    .zip(states)
+                    .map(|((moon, planet_position, planet_velocity, _), state)| {
+                        let (position, velocity) =
+                            state.translated_to_si(*planet_position, *planet_velocity)?;
+                        Ok((moon.id, position, velocity))
+                    })
+                    .collect()
+            } else if moons.len() >= super::PARALLEL_BODY_THRESHOLD {
+                moons.par_iter().map(propagate_moon).collect()
+            } else {
+                moons.iter().map(propagate_moon).collect()
+            }
+            #[cfg(not(feature = "gpu"))]
             if moons.len() >= super::PARALLEL_BODY_THRESHOLD {
                 moons.par_iter().map(propagate_moon).collect()
             } else {
                 moons.iter().map(propagate_moon).collect()
-            };
+            }
+        };
         for (moon_id, position, velocity) in moon_updates? {
             let moon = self
                 .moons
@@ -809,35 +834,127 @@ impl ObjectRegistry {
             moon.position = position;
             moon.velocity = velocity;
         }
-        for asteroid in self.asteroids.values_mut() {
-            let system = &self.star_systems[&asteroid.system_id];
-            let star = &self.stars[&system.star_id];
-            if star.current_mass.kilograms() == 0.0 {
-                continue;
+        let asteroids: Vec<_> = self
+            .asteroids
+            .values()
+            .filter_map(|asteroid| {
+                let system = &self.star_systems[&asteroid.system_id];
+                let star = &self.stars[&system.star_id];
+                (star.current_mass.kilograms() > 0.0).then_some((
+                    asteroid.id,
+                    asteroid.orbital_elements,
+                    star.current_mass,
+                    system.position,
+                    system.velocity,
+                ))
+            })
+            .collect();
+        let asteroid_updates: Result<Vec<_>, ObjectError> = {
+            #[cfg(feature = "gpu")]
+            if let Some(backend) = gpu_backend {
+                let requests: Vec<_> = asteroids
+                    .iter()
+                    .map(|(_, orbit, mass, _, _)| (*orbit, *mass, elapsed))
+                    .collect();
+                let states = backend
+                    .propagate_batch(&requests)
+                    .map_err(|error| ObjectError(error.to_string()))?;
+                asteroids
+                    .iter()
+                    .zip(states)
+                    .map(|((id, _, _, origin, origin_velocity), state)| {
+                        let (position, velocity) =
+                            state.translated_to_si(*origin, *origin_velocity)?;
+                        Ok((*id, position, velocity))
+                    })
+                    .collect()
+            } else {
+                asteroids
+                    .iter()
+                    .map(|(id, orbit, mass, origin, origin_velocity)| {
+                        let (position, velocity) =
+                            propagate_kepler(*orbit, *mass, elapsed, *origin, *origin_velocity)?;
+                        Ok((*id, position, velocity))
+                    })
+                    .collect()
             }
-            let (position, velocity) = propagate_kepler(
-                asteroid.orbital_elements,
-                star.current_mass,
-                elapsed,
-                system.position,
-                system.velocity,
-            )?;
+            #[cfg(not(feature = "gpu"))]
+            asteroids
+                .iter()
+                .map(|(id, orbit, mass, origin, origin_velocity)| {
+                    let (position, velocity) =
+                        propagate_kepler(*orbit, *mass, elapsed, *origin, *origin_velocity)?;
+                    Ok((*id, position, velocity))
+                })
+                .collect()
+        };
+        for (asteroid_id, position, velocity) in asteroid_updates? {
+            let asteroid = self
+                .asteroids
+                .get_mut(&asteroid_id)
+                .expect("propagated asteroid exists");
             asteroid.position = position;
             asteroid.velocity = velocity;
         }
-        for comet in self.comets.values_mut() {
-            let system = &self.star_systems[&comet.system_id];
-            let star = &self.stars[&system.star_id];
-            if star.current_mass.kilograms() == 0.0 {
-                continue;
+        let comets: Vec<_> = self
+            .comets
+            .values()
+            .filter_map(|comet| {
+                let system = &self.star_systems[&comet.system_id];
+                let star = &self.stars[&system.star_id];
+                (star.current_mass.kilograms() > 0.0).then_some((
+                    comet.id,
+                    comet.orbital_elements,
+                    star.current_mass,
+                    system.position,
+                    system.velocity,
+                ))
+            })
+            .collect();
+        let comet_updates: Result<Vec<_>, ObjectError> = {
+            #[cfg(feature = "gpu")]
+            if let Some(backend) = gpu_backend {
+                let requests: Vec<_> = comets
+                    .iter()
+                    .map(|(_, orbit, mass, _, _)| (*orbit, *mass, elapsed))
+                    .collect();
+                let states = backend
+                    .propagate_batch(&requests)
+                    .map_err(|error| ObjectError(error.to_string()))?;
+                comets
+                    .iter()
+                    .zip(states)
+                    .map(|((id, _, _, origin, origin_velocity), state)| {
+                        let (position, velocity) =
+                            state.translated_to_si(*origin, *origin_velocity)?;
+                        Ok((*id, position, velocity))
+                    })
+                    .collect()
+            } else {
+                comets
+                    .iter()
+                    .map(|(id, orbit, mass, origin, origin_velocity)| {
+                        let (position, velocity) =
+                            propagate_kepler(*orbit, *mass, elapsed, *origin, *origin_velocity)?;
+                        Ok((*id, position, velocity))
+                    })
+                    .collect()
             }
-            let (position, velocity) = propagate_kepler(
-                comet.orbital_elements,
-                star.current_mass,
-                elapsed,
-                system.position,
-                system.velocity,
-            )?;
+            #[cfg(not(feature = "gpu"))]
+            comets
+                .iter()
+                .map(|(id, orbit, mass, origin, origin_velocity)| {
+                    let (position, velocity) =
+                        propagate_kepler(*orbit, *mass, elapsed, *origin, *origin_velocity)?;
+                    Ok((*id, position, velocity))
+                })
+                .collect()
+        };
+        for (comet_id, position, velocity) in comet_updates? {
+            let comet = self
+                .comets
+                .get_mut(&comet_id)
+                .expect("propagated comet exists");
             comet.position = position;
             comet.velocity = velocity;
         }

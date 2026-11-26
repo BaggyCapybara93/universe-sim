@@ -111,8 +111,9 @@ Implemented in the current deterministic planetary-system model:
   save/load continuation. Define state-format migration and determinism rules.
 - [x] Add an optional `wgpu` compute backend for batched independent orbit
   propagation, with a local-frame `f32` kernel and CPU batch fallback.
-- [x] Wire `simulate --backend wgpu` to batch independent planet orbits
-  while retaining CPU advancement for orbit classes not supported by the GPU.
+- [x] Wire `simulate --backend wgpu` to batch independent Kepler orbits for
+  planets, moons, asteroids, and comets, with visible dispatch counts, while
+  retaining CPU advancement for other simulation work.
 - Benchmark complete CPU and GPU workloads, including data transfers, across
   representative population sizes. Establish numerical and reproducibility
   expectations across backends and devices before relying on GPU results as

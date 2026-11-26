@@ -527,10 +527,12 @@ cargo run --release --features gpu -- simulate \
   --state universe.state --ticks 10000 --backend wgpu
 ```
 
-The default backend remains `cpu`. The GPU path batches independent,
-non-integrated planet Kepler orbits through `wgpu`; binary companions, moons, small bodies,
-interactions, and other orbit classes still use the CPU. Simulation state and
-checkpoints remain in the existing SI `f64` format. A compatible GPU adapter is
+The default backend remains `cpu`. The GPU path batches independent Kepler
+orbits for non-integrated planets, moons, individual asteroids, and comets
+through `wgpu`. Binary companions, interacting N-body systems, stellar events,
+and other simulation work still use the CPU. Each completed batch reports how
+many orbit records were dispatched to the GPU. Simulation state and checkpoints
+remain in the existing SI `f64` format. A compatible GPU adapter is
 required. If adapter initialization fails, the command reports the error
 without advancing or overwriting the checkpoint. Validate this path on a
 machine with an adapter and compare full workloads with the CPU before relying

@@ -17,9 +17,14 @@
 - Retained the selected adapter's details on the reusable backend for
   diagnostics and benchmark attribution. GPU-feature tests and all-feature
   Clippy pass after this change.
-- Connected the reusable backend to universe advancement and the CLI. Run with
-  the following command; independent non-integrated planet Kepler batches use
-  the GPU while unsupported orbit classes stay on CPU:
+- Connected the reusable backend to universe advancement and the CLI. The GPU
+  now batches independent Kepler orbits for non-integrated planets, moons,
+  individual asteroids, and comets; the rest of simulation advancement stays
+  on CPU. The CLI reports per-batch GPU dispatch counts so adapter selection
+  can be distinguished from actual kernel work. The user observed an Apple M1
+  Metal adapter in their terminal; the current validation shell cannot acquire
+  an adapter, and a direct run there reported `no compatible GPU adapter is
+  available`. Run with:
 
   ```console
   cargo run --release --features gpu -- simulate --state universe.state \
