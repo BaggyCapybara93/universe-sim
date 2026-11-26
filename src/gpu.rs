@@ -96,6 +96,21 @@ impl GpuKeplerBackend {
         if requests.is_empty() {
             return Ok(Vec::new());
         }
+        let max_batch_size = max_batch_orbits(&self.device.limits());
+        if max_batch_size == 0 {
+            return Err(GpuError::BatchTooLarge);
+        }
+        let mut results = Vec::with_capacity(requests.len());
+        for batch in requests.chunks(max_batch_size) {
+            results.extend(self.propagate_batch_chunk(batch)?);
+        }
+        Ok(results)
+    }
+
+    fn propagate_batch_chunk(
+        &self,
+        requests: &[(OrbitalElements, Mass, SimDuration)],
+    ) -> Result<Vec<LocalF32OrbitState>, GpuError> {
         let parameters: Vec<[f32; 8]> = requests
             .iter()
             .map(|(elements, mass, elapsed)| {
@@ -114,11 +129,6 @@ impl GpuKeplerBackend {
             .ok_or(GpuError::BatchTooLarge)?;
         let workgroups =
             u32::try_from(parameters.len().div_ceil(64)).map_err(|_| GpuError::BatchTooLarge)?;
-        let max_storage = u64::from(self.device.limits().max_storage_buffer_binding_size);
-        if output_size > max_storage {
-            return Err(GpuError::BatchTooLarge);
-        }
-
         let input = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -206,6 +216,14 @@ impl GpuKeplerBackend {
     }
 }
 
+fn max_batch_orbits(limits: &wgpu::Limits) -> usize {
+    let bytes_per_orbit = 32_u64;
+    let by_binding = u64::from(limits.max_storage_buffer_binding_size) / bytes_per_orbit;
+    let by_buffer = limits.max_buffer_size / bytes_per_orbit;
+    let by_workgroups = u64::from(limits.max_compute_workgroups_per_dimension).saturating_mul(64);
+    usize::try_from(by_binding.min(by_buffer).min(by_workgroups)).unwrap_or(usize::MAX)
+}
+
 #[derive(Debug)]
 pub enum GpuError {
     AdapterUnavailable,
@@ -244,6 +262,16 @@ mod tests {
     use super::*;
     use crate::orbital::propagate_kepler_f32_local;
     use crate::units::{Angle, Length};
+
+    #[test]
+    fn gpu_batches_respect_storage_buffer_and_dispatch_limits() {
+        let limits = wgpu::Limits::default();
+        let batch_size = max_batch_orbits(&limits);
+        assert!(batch_size > 0);
+        assert!(batch_size as u64 * 32 <= u64::from(limits.max_storage_buffer_binding_size));
+        assert!(batch_size as u64 * 32 <= limits.max_buffer_size);
+        assert!(batch_size.div_ceil(64) <= limits.max_compute_workgroups_per_dimension as usize);
+    }
 
     #[test]
     fn wgsl_kernel_parses_and_validates_without_a_gpu_adapter() {

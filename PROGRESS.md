@@ -36,6 +36,10 @@
   numerical equivalence remain unverified because no adapter is available. An
   optimized `cargo build --release --features gpu` succeeds, and the release
   binary's help output confirms the CPU and wgpu backend options.
+- Split large orbit batches to respect adapter storage-buffer, buffer-size, and
+  dispatch-workgroup limits while preserving result order. The limit arithmetic
+  is covered independently of hardware; actual multi-chunk device execution
+  still requires an adapter.
 - Added a normalized CPU `f32` leapfrog stepper for local N-body systems. Its
   two-body stability check runs 1,000 years at 128 steps per year; energy,
   angular momentum, and orbital radius remain within documented bounds.
