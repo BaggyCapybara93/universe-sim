@@ -508,6 +508,12 @@ energy drift below `2e-3`, angular-momentum drift below `2e-4`, and radius to
 0.99–1.01 AU. This checks one resolved orbit and does not validate close
 encounters, wide mass ranges, full simulation events, or save/load continuation.
 
+A three-body comparison with `f64` was also added for a Sun–Earth–Jupiter system
+over 100 years at 128 steps per year. In that case, the final maximum body
+position difference is below `2e-3` AU and the velocity difference is below
+`1.1e-2` AU/year. Those bounds are for this stable, circular test only; they
+are not sufficient to establish GPU N-body behavior or event consistency.
+
 An optional `gpu` Cargo feature adds a `wgpu` compute kernel for batches of
 independent orbits. It uses the same prepared `f32` parameters and output units;
 the reusable `GpuKeplerBackend` avoids recreating its device and pipeline for

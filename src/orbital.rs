@@ -914,6 +914,77 @@ mod tests {
         assert!(maximum_radius < 1.01, "maximum radius: {maximum_radius}");
     }
 
+    #[test]
+    fn local_f32_leapfrog_tracks_f64_for_a_three_body_system() {
+        let au = crate::units::METERS_PER_ASTRONOMICAL_UNIT;
+        let solar_mass = Mass::from_solar_masses(1.0).unwrap();
+        let earth_mass = Mass::from_solar_masses(3.003_489_6e-6).unwrap();
+        let jupiter_mass = Mass::from_solar_masses(9.545_942_8e-4).unwrap();
+        let earth_speed = (GRAVITATIONAL_CONSTANT * solar_mass.kilograms() / au).sqrt();
+        let jupiter_speed = (GRAVITATIONAL_CONSTANT * solar_mass.kilograms() / (5.2 * au)).sqrt();
+        let mut f64_bodies = [
+            GravityBody {
+                mass: solar_mass,
+                position: Position::default(),
+                velocity: Velocity::default(),
+            },
+            GravityBody {
+                mass: earth_mass,
+                position: Position::from_meters(au, 0.0, 0.0).unwrap(),
+                velocity: Velocity::from_meters_per_second(0.0, earth_speed, 0.0).unwrap(),
+            },
+            GravityBody {
+                mass: jupiter_mass,
+                position: Position::from_meters(5.2 * au, 0.0, 0.0).unwrap(),
+                velocity: Velocity::from_meters_per_second(0.0, 0.0, jupiter_speed).unwrap(),
+            },
+        ];
+        let mut f32_bodies: Vec<_> = f64_bodies
+            .iter()
+            .copied()
+            .map(LocalF32GravityBody::from_gravity_body)
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let step_years = 1.0_f32 / 128.0;
+        let step_seconds = f64::from(step_years) * SECONDS_PER_YEAR as f64;
+        for _ in 0..(100 * 128) {
+            leapfrog_step(&mut f64_bodies, step_seconds).unwrap();
+            leapfrog_step_f32_local(&mut f32_bodies, step_years).unwrap();
+        }
+
+        let mut max_position_error_au: f64 = 0.0;
+        let mut max_velocity_error_au_per_year: f64 = 0.0;
+        for (f64_body, f32_body) in f64_bodies.iter().zip(f32_bodies) {
+            let f64_position = f64_body.position.meters().map(|meters| meters / au);
+            let f64_velocity = f64_body
+                .velocity
+                .meters_per_second()
+                .map(|speed| speed * SECONDS_PER_YEAR as f64 / au);
+            let f32_position = f32_body.position_au().map(f64::from);
+            let f32_velocity = f32_body.velocity_au_per_year().map(f64::from);
+            max_position_error_au = max_position_error_au.max(
+                (0..3)
+                    .map(|axis| (f64_position[axis] - f32_position[axis]).powi(2))
+                    .sum::<f64>()
+                    .sqrt(),
+            );
+            max_velocity_error_au_per_year = max_velocity_error_au_per_year.max(
+                (0..3)
+                    .map(|axis| (f64_velocity[axis] - f32_velocity[axis]).powi(2))
+                    .sum::<f64>()
+                    .sqrt(),
+            );
+        }
+        assert!(
+            max_position_error_au < 2.0e-3,
+            "maximum position error: {max_position_error_au} AU"
+        );
+        assert!(
+            max_velocity_error_au_per_year < 1.1e-2,
+            "maximum velocity error: {max_velocity_error_au_per_year} AU/year"
+        );
+    }
+
     fn local_f32_total_energy(bodies: &[LocalF32GravityBody]) -> f32 {
         let kinetic = bodies
             .iter()

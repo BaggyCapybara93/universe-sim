@@ -48,6 +48,10 @@
 - Added a boundary conversion test for mapping the local-frame `f32` GPU result
   back into the existing global SI position and velocity. The test permits
   only a tight `1e-12` AU/AU-year round-trip tolerance.
+- Extended the CPU `f32` N-body prototype comparison to a stable Sun–Earth–Jupiter
+  case for 100 years at 128 steps/year. Final position differences stay below
+  `2e-3` AU and velocity differences below `1.1e-2` AU/year; close encounters,
+  event outcomes, and save/load continuation remain unvalidated for `f32`.
 - Added a normalized CPU `f32` leapfrog stepper for local N-body systems. Its
   two-body stability check runs 1,000 years at 128 steps per year; energy,
   angular momentum, and orbital radius remain within documented bounds.
