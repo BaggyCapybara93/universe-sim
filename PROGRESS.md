@@ -28,9 +28,11 @@
 
   Checkpoints retain the SI `f64` format.
   CLI integration coverage verifies either a successful advance on adapter
-  hosts or a clean initialization error without checkpoint modification.
+  hosts or a clean initialization error without checkpoint modification. An
+  adapter-conditional simulation test compares CPU and GPU planet position and
+  velocity after advancement; its no-adapter skip path was observed here.
   Default tests pass (97 library, 15 CLI unit, 9 integration); GPU-feature tests
-  pass (99 library, 16 CLI unit, 10 integration). Full hardware execution and
+  pass (100 library, 16 CLI unit, 10 integration). Full hardware execution and
   numerical equivalence remain unverified because no adapter is available. An
   optimized `cargo build --release --features gpu` succeeds, and the release
   binary's help output confirms the CPU and wgpu backend options.

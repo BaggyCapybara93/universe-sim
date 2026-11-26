@@ -1768,6 +1768,67 @@ impl Error for StateError {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn gpu_universe_advance_tracks_cpu_planet_states_within_bounds() {
+        let mut config = test_config();
+        config.generation.star_systems = 1;
+        config.generation.star_mass_solar_min = 1.0;
+        config.generation.star_mass_solar_max = 1.0;
+        config.generation.planets_per_system_min = 1;
+        config.generation.planets_per_system_max = 1;
+        config.generation.orbit_au_min = 1.0;
+        config.generation.orbit_au_max = 1.0;
+
+        let mut cpu = Universe::new(config).unwrap();
+        assert_eq!(cpu.objects().planets().count(), 1);
+        let mut gpu = cpu.clone();
+        let backend = match crate::gpu::GpuKeplerBackend::new() {
+            Ok(backend) => backend,
+            Err(crate::gpu::GpuError::AdapterUnavailable) => {
+                eprintln!("skipping universe GPU comparison: no adapter is available");
+                return;
+            }
+            Err(error) => panic!("GPU backend initialization failed: {error}"),
+        };
+
+        cpu.advance_ticks(1).unwrap();
+        gpu.advance_ticks_bounded_with_gpu(
+            1,
+            NonZeroUsize::new(1).expect("parallelism must be positive"),
+            &backend,
+        )
+        .unwrap();
+
+        let cpu_planet = cpu.objects().planets().next().unwrap();
+        let gpu_planet = gpu.objects().planet(cpu_planet.id()).unwrap();
+        let cpu_position = cpu_planet.position().meters();
+        let gpu_position = gpu_planet.position().meters();
+        let position_error_au = cpu_position
+            .into_iter()
+            .zip(gpu_position)
+            .map(|(cpu, gpu)| (cpu - gpu).powi(2))
+            .sum::<f64>()
+            .sqrt()
+            / crate::units::METERS_PER_ASTRONOMICAL_UNIT;
+        assert!(position_error_au < 3.0e-5, "{position_error_au} AU");
+
+        let cpu_velocity = cpu_planet.velocity().meters_per_second();
+        let gpu_velocity = gpu_planet.velocity().meters_per_second();
+        let velocity_error_au_per_year = cpu_velocity
+            .into_iter()
+            .zip(gpu_velocity)
+            .map(|(cpu, gpu)| (cpu - gpu).powi(2))
+            .sum::<f64>()
+            .sqrt()
+            * crate::time::SECONDS_PER_YEAR as f64
+            / crate::units::METERS_PER_ASTRONOMICAL_UNIT;
+        assert!(
+            velocity_error_au_per_year < 3.0e-5,
+            "{velocity_error_au_per_year} AU/year"
+        );
+    }
+
     #[test]
     fn atmospheric_erosion_is_checkpoint_and_save_load_independent() {
         let mut config = test_config();
